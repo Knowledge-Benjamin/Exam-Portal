@@ -7,7 +7,7 @@ import { useAntiCheat } from '../../hooks/useAntiCheat';
 import { ExamEditor } from '../../components/editor/ExamEditor';
 import { QuestionAnswer } from '../../components/editor/QuestionAnswer';
 import { formatCountdown } from '../../utils/formatters';
-import { IconCheck } from '../../components/ui/Icons';
+import { IconAlert, IconCheck, IconCode, IconLock, IconUpload, IconX } from '../../components/ui/Icons';
 
 type Answers = Record<string, string>;
 
@@ -81,10 +81,10 @@ export function ExamRoom() {
   }, []);
 
   const examActive = !isLoading && !!exam && !submission?.isFinal;
-  const allowExternalApps = Boolean(
-    (exam?.sebSettings?.permittedProcesses && exam.sebSettings.permittedProcesses.length > 0) ||
-    exam?.allowFileUpload
+  const hasPermittedApps = Boolean(
+    exam?.sebSettings?.permittedProcesses && exam.sebSettings.permittedProcesses.length > 0
   );
+  const allowExternalApps = Boolean(hasPermittedApps || exam?.allowFileUpload);
 
   const { tabSwitchCount } = useAntiCheat(examActive, {
     allowExternalApps,
@@ -470,39 +470,132 @@ export function ExamRoom() {
         </div>
       </header>
 
-      {/* Permitted Apps Info Strip */}
-      {exam.sebSettings?.permittedProcesses && exam.sebSettings.permittedProcesses.length > 0 && (
-        <div style={{
-          background: '#f0f6ff',
-          borderBottom: '1px solid #cce0ff',
-          padding: '0.5rem 1.25rem',
-          display: 'flex',
-          alignItems: 'center',
-          gap: '0.65rem',
-          flexWrap: 'wrap',
-        }}>
-          <span style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--color-blue)', whiteSpace: 'nowrap' }}>
-            Permitted Applications
-          </span>
-          {exam.sebSettings.permittedProcesses.map((proc: any, i: number) => (
-            <span key={i} style={{
-              display: 'inline-flex', alignItems: 'center', gap: '0.35rem',
-              background: '#fff', border: '1px solid #cce0ff',
-              borderRadius: '6px', padding: '0.2rem 0.55rem',
-              fontSize: '0.75rem', fontWeight: 600, color: 'var(--color-navy)',
-            }}>
-              <svg width="13" height="13" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} style={{ color: 'var(--color-blue)', flexShrink: 0 }}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
-              </svg>
-              {proc.title || proc.executable}
-            </span>
-          ))}
-          <span style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '5px' }}>
-            <svg width="13" height="13" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} style={{ flexShrink: 0 }}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
-            Launch or switch using the Safe Exam Browser taskbar below
-          </span>
+      {/* Permitted Apps & Solution File Ribbon */}
+      {(hasPermittedApps || exam?.allowFileUpload) && (
+        <div className="exam-room-ribbon">
+          {/* Left: Permitted Apps or Security Status */}
+          <div className="exam-room-ribbon-left">
+            {hasPermittedApps && exam?.sebSettings?.permittedProcesses ? (
+              <>
+                <span style={{ fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--color-primary)', whiteSpace: 'nowrap' }}>
+                  Permitted Applications
+                </span>
+                {exam.sebSettings.permittedProcesses.map((proc: any, i: number) => (
+                  <span key={i} className="exam-app-chip">
+                    <IconCode size={12} style={{ color: 'var(--color-primary)' }} />
+                    <span>{proc.title || proc.executable}</span>
+                  </span>
+                ))}
+              </>
+            ) : (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.74rem', color: 'var(--color-text-muted)' }}>
+                <IconLock size={13} style={{ color: 'var(--color-primary)' }} />
+                <span>Safe Exam Environment</span>
+              </span>
+            )}
+          </div>
+
+          {/* Right: Always-Visible Solution File Upload Area */}
+          {exam?.allowFileUpload && (
+            <div className="exam-room-ribbon-right">
+              <input
+                id="ribbon-solution-file"
+                type="file"
+                accept=".pdf,.txt,.html,.htm,.sql,.csv,.doc,.docx,.xlsx,.ppt,.pptx,.png,.jpg,.jpeg,.zip"
+                onChange={handleFileSelect}
+                disabled={!examActive || isUploadingFile}
+                style={{ display: 'none' }}
+              />
+
+              {/* State 1: File chosen, awaiting upload */}
+              {selectedFile ? (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                  <span
+                    style={{
+                      fontSize: '0.75rem',
+                      fontWeight: 600,
+                      color: 'var(--color-navy)',
+                      background: '#fff',
+                      border: '1px solid var(--color-border)',
+                      borderRadius: '6px',
+                      padding: '0.22rem 0.55rem',
+                      maxWidth: '180px',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                    title={selectedFile.name}
+                  >
+                    {selectedFile.name}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleFileUpload}
+                    disabled={isUploadingFile}
+                    className="button button--primary"
+                    style={{ padding: '0.28rem 0.75rem', fontSize: '0.75rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+                  >
+                    <IconUpload size={12} />
+                    {isUploadingFile ? 'Uploading...' : 'Confirm Upload'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setSelectedFile(null); setFileUploadError(null); }}
+                    disabled={isUploadingFile}
+                    aria-label="Cancel selection"
+                    style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-text-muted)', padding: '0.2rem' }}
+                  >
+                    <IconX size={14} />
+                  </button>
+                </div>
+              ) : submission?.submissionFileName ? (
+                /* State 2: File successfully uploaded */
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  <div className="ribbon-upload-success-chip">
+                    <IconCheck size={13} strokeWidth={2.5} style={{ color: '#059669' }} />
+                    <span>Attached: <strong>{submission.submissionFileName}</strong></span>
+                  </div>
+                  <label
+                    htmlFor="ribbon-solution-file"
+                    style={{
+                      cursor: 'pointer',
+                      fontSize: '0.73rem',
+                      fontWeight: 600,
+                      color: 'var(--color-primary)',
+                      textDecoration: 'underline',
+                    }}
+                  >
+                    Change
+                  </label>
+                </div>
+              ) : (
+                /* State 3: Ready to attach */
+                <label
+                  htmlFor="ribbon-solution-file"
+                  className="ribbon-upload-btn"
+                  title="Attach practical project, code, or spreadsheet"
+                >
+                  <IconUpload size={13} />
+                  <span>Attach Solution File</span>
+                  <span style={{ fontSize: '0.68rem', opacity: 0.8, fontWeight: 500 }}>(e.g. .py, .docx, .zip)</span>
+                </label>
+              )}
+
+              {/* Feedback messages */}
+              {fileUploadError && (
+                <span style={{ color: 'var(--color-danger)', fontSize: '0.74rem', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                  <IconAlert size={13} />
+                  {fileUploadError}
+                </span>
+              )}
+              {uploadSuccess && !fileUploadError && (
+                <span style={{ color: 'var(--color-success)', fontSize: '0.74rem', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                  <IconCheck size={13} />
+                  {uploadSuccess}
+                </span>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -595,24 +688,32 @@ export function ExamRoom() {
 
             {/* Supporting File Upload Box (if permitted) */}
             {exam.allowFileUpload && (
-              <div style={{ padding: '1rem', borderTop: '1px solid var(--color-border)', background: 'var(--color-bg)' }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.4rem' }}>
-                  <strong style={{ fontSize: '0.85rem', color: 'var(--color-navy)' }}>Attach Solution File</strong>
+              <div style={{ padding: '0.85rem 1rem', borderTop: '1px solid var(--color-border)', background: 'var(--color-bg)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.35rem' }}>
+                  <span style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--color-navy)', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                    <IconUpload size={13} style={{ color: 'var(--color-primary)' }} />
+                    Solution Attachment
+                  </span>
                   {submission?.submissionFileName && (
-                    <span className="status-pill status-pill--info" style={{ fontSize: '0.65rem' }}>Uploaded</span>
+                    <span className="status-pill status-pill--info" style={{ fontSize: '0.65rem' }}>Attached</span>
                   )}
                 </div>
+                {submission?.submissionFileName && (
+                  <div style={{ fontSize: '0.74rem', color: 'var(--color-text-muted)', marginBottom: '0.35rem' }}>
+                    Current: <strong style={{ color: 'var(--color-navy)' }}>{submission.submissionFileName}</strong>
+                  </div>
+                )}
                 <input
                   type="file"
                   accept=".pdf,.txt,.html,.htm,.sql,.csv,.doc,.docx,.xlsx,.ppt,.pptx,.png,.jpg,.jpeg,.zip"
                   onChange={handleFileSelect}
                   disabled={!examActive || isUploadingFile}
                   className="form-input"
-                  style={{ fontSize: '0.78rem', padding: '0.4rem 0.6rem' }}
+                  style={{ fontSize: '0.75rem', padding: '0.35rem 0.5rem', background: '#fff' }}
                 />
                 {selectedFile && (
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '0.5rem', gap: '0.5rem' }}>
-                    <span style={{ fontSize: '0.75rem', color: 'var(--color-text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '0.4rem', gap: '0.5rem' }}>
+                    <span style={{ fontSize: '0.74rem', color: 'var(--color-text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                       {selectedFile.name}
                     </span>
                     <button
@@ -620,17 +721,17 @@ export function ExamRoom() {
                       onClick={handleFileUpload}
                       disabled={isUploadingFile}
                       className="button button--primary"
-                      style={{ padding: '0.35rem 0.75rem', fontSize: '0.75rem' }}
+                      style={{ padding: '0.28rem 0.7rem', fontSize: '0.74rem' }}
                     >
                       {isUploadingFile ? 'Uploading...' : 'Upload'}
                     </button>
                   </div>
                 )}
                 {fileUploadError && (
-                  <p style={{ margin: '0.35rem 0 0', color: 'var(--color-danger)', fontSize: '0.75rem' }}>{fileUploadError}</p>
+                  <p style={{ margin: '0.35rem 0 0', color: 'var(--color-danger)', fontSize: '0.74rem' }}>{fileUploadError}</p>
                 )}
                 {uploadSuccess && (
-                  <p style={{ margin: '0.35rem 0 0', color: 'var(--color-success)', fontSize: '0.75rem' }}>{uploadSuccess}</p>
+                  <p style={{ margin: '0.35rem 0 0', color: 'var(--color-success)', fontSize: '0.74rem' }}>{uploadSuccess}</p>
                 )}
               </div>
             )}
