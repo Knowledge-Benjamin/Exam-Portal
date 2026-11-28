@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { ZodError } from 'zod';
+import multer from 'multer';
 import { env } from '../config/env';
 import fs from 'fs';
 
@@ -19,6 +20,15 @@ export function errorHandler(
   res: Response,
   _next: NextFunction,
 ): void {
+  if (err instanceof multer.MulterError) {
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      res.status(400).json({ error: 'File size exceeds the allowed limit.' });
+      return;
+    }
+    res.status(400).json({ error: err.message || 'File upload failed.' });
+    return;
+  }
+
   const isZodError = err instanceof ZodError || (err && (err as any).name === 'ZodError');
   if (isZodError) {
     const zodErr = err as ZodError;
@@ -39,6 +49,11 @@ export function errorHandler(
     return;
   }
 
+  // Handle file validation / filter errors gracefully
+  if (err instanceof Error && (err.message.includes('PDF') || err.message.includes('file') || err.message.includes('File') || err.message.includes('upload') || err.message.includes('Google Drive'))) {
+    res.status(400).json({ error: err.message });
+    return;
+  }
 
   // Always log unexpected errors so they can be debugged in prod logs
   console.error('[Unhandled Error]', err);

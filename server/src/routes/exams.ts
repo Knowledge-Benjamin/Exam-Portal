@@ -35,10 +35,23 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: env.MAX_FILE_SIZE_MB * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
-    if (file.mimetype === 'application/pdf') {
+    const originalName = (file.originalname || '').toLowerCase();
+    const isPdfExt = originalName.endsWith('.pdf');
+    const isPdfMime =
+      !file.mimetype ||
+      file.mimetype === 'application/pdf' ||
+      file.mimetype === 'application/x-pdf' ||
+      file.mimetype === 'application/octet-stream' ||
+      file.mimetype === 'binary/octet-stream' ||
+      file.mimetype === 'application/acrobat' ||
+      file.mimetype === 'application/vnd.pdf' ||
+      file.mimetype === 'text/pdf';
+
+    // Mobile file pickers often send application/octet-stream or empty mimetype
+    if (isPdfExt || isPdfMime) {
       cb(null, true);
     } else {
-      cb(new Error('Only PDF files are accepted'));
+      cb(new Error('Only PDF files (.pdf) are accepted as question papers.'));
     }
   },
 });
@@ -381,24 +394,34 @@ router.post(
         res.status(400).json({ error: 'No PDF file provided' });
         return;
       }
+
+      // Verify file buffer starts with %PDF magic bytes or has .pdf extension
+      const isPdfExt = (req.file.originalname || '').toLowerCase().endsWith('.pdf');
+      const isPdfMagic = req.file.buffer.length >= 4 && req.file.buffer.subarray(0, 4).toString('ascii').startsWith('%PDF');
+      if (!isPdfExt && !isPdfMagic) {
+        res.status(400).json({ error: 'The uploaded file does not appear to be a valid PDF document.' });
+        return;
+      }
+
       const exam = await assertExamOwner(req.params.id, req.user!.sub, req.user!.role);
       
       const teacher = await getUserProfile(exam.teacherId);
       const creds = getDriveCredentialsFromUser(teacher);
       if (!teacher || !creds) {
         console.warn('[pdf upload] missing google drive configuration', { teacherId: exam.teacherId });
-        res.status(400).json({ error: 'Google Drive is not configured for the exam owner. They must configure it to upload PDFs.' });
+        res.status(400).json({ error: 'Google Drive is not configured for the exam owner. Please connect Google Drive in Settings before uploading question papers.' });
         return;
       }
 
-      const fileId = await uploadPdfToDrive(req.file.buffer, req.file.originalname, req.file.mimetype, creds);
+      const mimeType = 'application/pdf';
+      const fileId = await uploadPdfToDrive(req.file.buffer, req.file.originalname, mimeType, creds);
       await setPdfPath(req.params.id, req.user!.sub, fileId, req.user!.role);
 
       console.info('[pdf upload] success', { examId: req.params.id, teacherId: req.user!.sub, fileId });
       res.json({ filename: fileId });
-    } catch (err) {
+    } catch (err: any) {
       console.error('[pdf upload] error', err);
-      next(err);
+      res.status(400).json({ error: err?.message || 'Failed to upload PDF question paper' });
     }
   },
 );

@@ -5,6 +5,7 @@ import type { ExamWithGateUrl, SebSettings } from '../../types';
 import { formatDate, formatDuration } from '../../utils/formatters';
 import { SebSettingsConfig } from '../../components/admin/SebSettingsConfig';
 import { ExamWorkspaceNav } from '../../components/admin/ExamWorkspaceNav';
+import { ExamStepper } from '../../components/admin/ExamStepper';
 import {
   IconCheck,
   IconChevronDown,
@@ -227,7 +228,7 @@ export function ExamDetail() {
       {exam.status === 'draft' && (
         <button
           type="button"
-          className="button button--primary"
+          className="button button--primary button--sm"
           onClick={handlePublish}
           disabled={isPublishing}
         >
@@ -235,14 +236,14 @@ export function ExamDetail() {
         </button>
       )}
       {exam.status === 'active' && (
-        <button type="button" className="button button--danger" onClick={handleClose}>
+        <button type="button" className="button button--danger button--sm" onClick={handleClose}>
           Close Exam
         </button>
       )}
       {exam.status === 'closed' && (
         <button
           type="button"
-          className="button button--primary"
+          className="button button--primary button--sm"
           onClick={handleRepublish}
           disabled={isRepublishing || !canRepublish}
         >
@@ -264,43 +265,132 @@ export function ExamDetail() {
         actions={primaryAction}
       />
 
+      {exam.status === 'draft' && <ExamStepper currentStep={3} />}
+
       {exam.description && <p className="panel-subtitle" style={{ marginTop: '-0.5rem' }}>{exam.description}</p>}
 
       {error && <div className="dash-alert dash-alert-error">{error}</div>}
 
-      {/* Concise Live Sync Strip */}
-      {exam.status === 'active' && (
-        <div className="live-sync-strip">
-          <div>
-            <div className="live-sync-title">
-              <span className="status-live-dot" />
-              <span>Published to Multitech Student Portal</span>
+      {/* Step 3: Review & Publish Hero Card (when in draft) */}
+      {exam.status === 'draft' && (
+        <div className="card draft-review-card">
+          <div className="draft-review-main">
+            <div className="draft-review-info">
+              <span className="status-pill status-pill--highlight">Step 3: Review &amp; Launch</span>
+              <h2 className="draft-review-title">Ready for Final Launch</h2>
+              <p className="draft-review-subtitle">
+                Review questions and environment policies below, then publish to open the assessment for students.
+              </p>
             </div>
-            <p className="live-sync-desc">
-              Students can generate their 6-digit PIN from the portal or launch the .seb configuration file directly.
-            </p>
-          </div>
-          <div className="live-sync-actions">
-            <button
-              type="button"
-              className="button button--secondary button--sm"
-              onClick={handleSyncErp}
-              disabled={isSyncingErp}
-            >
-              <IconRefresh size={14} />
-              <span>{isSyncingErp ? 'Syncing...' : 'Re-sync Portal'}</span>
-            </button>
-            <button
-              type="button"
-              className="button button--secondary button--sm"
-              onClick={handleDownloadSeb}
-            >
-              <IconDownload size={14} />
-              <span>Download .seb</span>
-            </button>
+            <div className="draft-review-actions">
+              <button
+                type="button"
+                className="button button--secondary button--sm"
+                onClick={() => navigate(`/dashboard/exams/${id}/builder`)}
+              >
+                ← Edit Questions &amp; Paper
+              </button>
+              <button
+                type="button"
+                className="button button--secondary button--sm"
+                onClick={handleDownloadSeb}
+                title="Download and test the SEB configuration file on this computer"
+              >
+                <IconDownload size={14} />
+                <span>Test .seb File</span>
+              </button>
+              <button
+                type="button"
+                className="button button--primary"
+                onClick={handlePublish}
+                disabled={isPublishing}
+              >
+                {isPublishing ? 'Publishing...' : 'Publish Assessment Now →'}
+              </button>
+            </div>
           </div>
         </div>
       )}
+
+      {/* Student Access & Exam Hall Deployment Section */}
+      <div className="card">
+        <div className="card-header">
+          <div>
+            <h3 className="card-title">Student Access &amp; Lab Deployment</h3>
+            <p className="panel-subtitle">
+              Choose how students take the exam vs. how university computer labs are configured.
+            </p>
+          </div>
+        </div>
+        <div className="card-body" style={{ paddingTop: 0 }}>
+          <div className="access-distribution-grid">
+            {/* Tile 1: Student Self-Service (Portal & PIN) */}
+            <div className="access-card">
+              <div>
+                <div className="access-card-head">
+                  <span className="access-card-badge access-card-badge--primary">Student Self-Service</span>
+                  {exam.status === 'active' && (
+                    <span className="status-pill status-pill--success" style={{ fontSize: '0.72rem' }}>
+                      Live on Portal
+                    </span>
+                  )}
+                  {exam.status === 'draft' && (
+                    <span className="status-pill status-pill--muted" style={{ fontSize: '0.72rem' }}>
+                      Pending Publish
+                    </span>
+                  )}
+                </div>
+                <h4 className="access-card-title">Multitech Student Portal</h4>
+                <p className="access-card-desc">
+                  Students log in with their Student ID to launch Safe Exam Browser directly or obtain their one-time 6-digit session PIN.
+                </p>
+              </div>
+              <div className="access-card-footer">
+                <span className="status-pill status-pill--muted" style={{ fontFamily: 'var(--mono)', fontSize: '0.76rem' }}>
+                  exams.multitech.ac.ug
+                </span>
+                {exam.status === 'active' && (
+                  <button
+                    type="button"
+                    className="button button--secondary button--sm"
+                    onClick={handleSyncErp}
+                    disabled={isSyncingErp}
+                  >
+                    <IconRefresh size={13} />
+                    <span>{isSyncingErp ? 'Syncing...' : 'Re-sync Portal'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Tile 2: Exam Hall / Lab Desktop File */}
+            <div className="access-card">
+              <div>
+                <div className="access-card-head">
+                  <span className="access-card-badge access-card-badge--lab">Computer Lab / Exam Hall</span>
+                  <span className="status-pill status-pill--muted" style={{ fontSize: '0.72rem' }}>
+                    Desktop .seb
+                  </span>
+                </div>
+                <h4 className="access-card-title">Lab Desktop .seb File</h4>
+                <p className="access-card-desc">
+                  Pre-configured package for university computer labs. Launching this file starts Safe Exam Browser locked to this assessment.
+                </p>
+              </div>
+              <div className="access-card-footer">
+                <button
+                  type="button"
+                  className="button button--secondary button--sm"
+                  onClick={handleDownloadSeb}
+                >
+                  <IconDownload size={14} />
+                  <span>Download Lab .seb</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
 
       {/* Overview Stat Grid */}
       <div className="dash-stats-grid">

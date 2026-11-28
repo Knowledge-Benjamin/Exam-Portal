@@ -229,3 +229,12 @@ export function IconRestore({ size = 16, ...props }: IconProps) {
     </svg>
   );
 }
+
+export function IconArrowRight({ size = 16, ...props }: IconProps) {
+  return (
+    <svg {...svgProps(size, props)}>
+      <path d="M5 12h14M12 5l7 7-7 7" />
+    </svg>
+  );
+}
+

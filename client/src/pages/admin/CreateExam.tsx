@@ -4,6 +4,7 @@ import { api } from '../../api';
 import type { CreateExamForm } from '../../types';
 import { toDatetimeLocal } from '../../utils/formatters';
 import { SebSettingsConfig } from '../../components/admin/SebSettingsConfig';
+import { ExamStepper } from '../../components/admin/ExamStepper';
 import {
   IconAcademic,
   IconAlert,
@@ -165,6 +166,8 @@ export function CreateExam() {
           Configure course details, timing, and Safe Exam Browser restrictions.
         </p>
       </header>
+
+      <ExamStepper currentStep={1} />
 
       {error && (
         <div className="dash-alert dash-alert-error" role="alert">
@@ -492,7 +495,7 @@ export function CreateExam() {
             Cancel
           </button>
           <button type="submit" disabled={isLoading} className="button button--primary">
-            {isLoading ? 'Creating...' : 'Save & Continue to Questions'}
+            {isLoading ? 'Creating...' : 'Continue to Questions & Paper →'}
           </button>
         </div>
       </form>

@@ -1279,6 +1279,81 @@ tbody tr:hover td { background: #f8faff; }
 
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); border: 0; }
 
+/* ── Apple-Clean 3-Step Flow Stepper ── */
+.exam-stepper {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.75rem 1.25rem;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  margin-bottom: 1.25rem;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+}
+.exam-stepper-node {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.exam-stepper-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  transition: all var(--transition-fast);
+}
+.exam-stepper-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--color-bg);
+  border: 1.5px solid var(--color-border);
+  color: var(--color-text-muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+.exam-stepper-step.is-active {
+  color: var(--color-primary);
+}
+.exam-stepper-step.is-active .exam-stepper-badge {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: #ffffff;
+  box-shadow: 0 0 0 3px rgba(0, 82, 204, 0.15);
+}
+.exam-stepper-step.is-done {
+  color: var(--color-navy);
+}
+.exam-stepper-step.is-done .exam-stepper-badge {
+  background: #ecfdf5;
+  border-color: #10b981;
+  color: #059669;
+}
+.exam-stepper-line {
+  width: 32px;
+  height: 2px;
+  background: var(--color-border);
+  border-radius: 2px;
+}
+.exam-stepper-line.is-done {
+  background: #10b981;
+}
+@media (max-width: 640px) {
+  .exam-stepper-label {
+    display: none;
+  }
+  .exam-stepper-line {
+    width: 18px;
+  }
+}
+
 /* ═══════════════════════════════════════════════════════
    APPLE-STYLE EXAM WORKSPACE NAV, FORMS & SETTINGS
    ═══════════════════════════════════════════════════════ */
@@ -1650,3 +1725,197 @@ tbody tr:hover td { background: #f8faff; }
 .monitor-event-item.event-submit .monitor-event-icon { color: var(--color-primary); }
 .monitor-event-msg { font-weight: 600; color: var(--color-text); line-height: 1.35; }
 .monitor-event-meta { display: flex; justify-content: space-between; margin-top: 3px; font-size: 0.71rem; color: var(--color-text-muted); }
+
+/* ═══════════════════════════════════════════════════════
+   INTUITIVE EXAM BUILDER & SEB DEPLOYMENT CARDS
+   ═══════════════════════════════════════════════════════ */
+.pdf-attached-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1rem 1.25rem;
+  background: var(--color-surface-alt);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+.pdf-attached-meta {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+.pdf-attached-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-md);
+  background: rgba(0, 82, 204, 0.1);
+  color: var(--color-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.pdf-attached-title {
+  font-weight: 600;
+  font-size: 0.95rem;
+  color: var(--color-navy);
+  display: flex;
+  align-items: center;
+}
+.pdf-attached-path {
+  font-size: 0.8rem;
+  color: var(--color-text-muted);
+  margin-top: 0.2rem;
+}
+
+.pdf-dropzone {
+  border: 2px dashed var(--color-border);
+  border-radius: var(--radius-xl);
+  padding: 2.25rem 1.5rem;
+  text-align: center;
+  background: var(--color-bg);
+  cursor: pointer;
+  transition: all var(--transition-fast);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.pdf-dropzone:hover {
+  border-color: var(--color-primary);
+  background: rgba(0, 82, 204, 0.03);
+}
+.pdf-dropzone-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-primary);
+  margin-bottom: 0.75rem;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.04);
+}
+.pdf-dropzone-title {
+  font-weight: 600;
+  font-size: 0.95rem;
+  color: var(--color-text);
+}
+.pdf-dropzone-hint {
+  font-size: 0.8rem;
+  color: var(--color-text-muted);
+  margin-top: 0.25rem;
+}
+
+.builder-bottom-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1.25rem 0;
+  border-top: 1px solid var(--color-border);
+  margin-top: 1.5rem;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.draft-review-card {
+  background: linear-gradient(135deg, rgba(0, 82, 204, 0.04) 0%, rgba(0, 82, 204, 0.01) 100%);
+  border: 1.5px solid rgba(0, 82, 204, 0.22);
+  box-shadow: 0 4px 16px rgba(0, 82, 204, 0.06);
+  margin-bottom: 1.25rem;
+}
+.draft-review-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.25rem;
+  flex-wrap: wrap;
+}
+.draft-review-title {
+  font-size: 1.2rem;
+  font-weight: 700;
+  color: var(--color-navy);
+  margin: 0.35rem 0 0.2rem;
+}
+.draft-review-subtitle {
+  font-size: 0.86rem;
+  color: var(--color-text-secondary);
+  margin: 0;
+}
+.draft-review-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.access-distribution-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 1.15rem;
+  margin: 1.25rem 0;
+}
+.access-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 1.25rem;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
+  transition: all var(--transition-fast);
+}
+.access-card:hover {
+  border-color: rgba(0, 82, 204, 0.25);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
+}
+.access-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.85rem;
+}
+.access-card-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0.25rem 0.55rem;
+  border-radius: var(--radius-sm);
+}
+.access-card-badge--primary {
+  background: rgba(0, 82, 204, 0.1);
+  color: var(--color-primary);
+}
+.access-card-badge--lab {
+  background: #f3f4f6;
+  color: #374151;
+}
+.access-card-title {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--color-navy);
+  margin: 0 0 0.35rem;
+}
+.access-card-desc {
+  font-size: 0.82rem;
+  color: var(--color-text-muted);
+  margin: 0 0 1rem;
+  line-height: 1.45;
+}
+.access-card-footer {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  margin-top: auto;
+  padding-top: 0.5rem;
+}
+
