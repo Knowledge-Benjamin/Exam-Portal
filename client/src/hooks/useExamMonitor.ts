@@ -15,7 +15,7 @@ export interface Participant {
 }
 
 export interface RoomEvent {
-  type: 'joined' | 'left' | 'reconnected';
+  type: 'joined' | 'left' | 'reconnected' | 'broadcast' | 'whisper';
   submissionId: string;
   studentName: string;
   studentRegNumber: string;
@@ -34,6 +34,8 @@ export interface ExamMonitorData {
   isLoading: boolean;
   error: string | null;
   refetchStats: () => Promise<void>;
+  sendBroadcast: (message: string, priority?: 'normal' | 'urgent') => Promise<void>;
+  sendWhisper: (submissionId: string, message: string, priority?: 'normal' | 'urgent') => Promise<void>;
 }
 
 export function useExamMonitor(examId: string | undefined): ExamMonitorData {
@@ -136,6 +138,82 @@ export function useExamMonitor(examId: string | undefined): ExamMonitorData {
     };
   }, [examId]);
 
+  const sendBroadcast = useCallback(
+    (message: string, priority: 'normal' | 'urgent' = 'normal') => {
+      return new Promise<void>((resolve, reject) => {
+        const s = socketRef.current;
+        if (!s || !s.connected) {
+          reject(new Error('Live monitoring socket is not connected.'));
+          return;
+        }
+
+        const timeout = setTimeout(() => {
+          cleanup();
+          reject(new Error('Broadcast acknowledgement timed out.'));
+        }, 6000);
+
+        const onAck = () => {
+          cleanup();
+          resolve();
+        };
+
+        const onError = (payload: { message?: string }) => {
+          cleanup();
+          reject(new Error(payload?.message || 'Failed to dispatch broadcast.'));
+        };
+
+        const cleanup = () => {
+          clearTimeout(timeout);
+          s.off('proctor:broadcast:ack', onAck);
+          s.off('proctor:error', onError);
+        };
+
+        s.once('proctor:broadcast:ack', onAck);
+        s.once('proctor:error', onError);
+        s.emit('proctor:broadcast', { message, priority });
+      });
+    },
+    [],
+  );
+
+  const sendWhisper = useCallback(
+    (submissionId: string, message: string, priority: 'normal' | 'urgent' = 'normal') => {
+      return new Promise<void>((resolve, reject) => {
+        const s = socketRef.current;
+        if (!s || !s.connected) {
+          reject(new Error('Live monitoring socket is not connected.'));
+          return;
+        }
+
+        const timeout = setTimeout(() => {
+          cleanup();
+          reject(new Error('Whisper acknowledgement timed out.'));
+        }, 6000);
+
+        const onAck = () => {
+          cleanup();
+          resolve();
+        };
+
+        const onError = (payload: { message?: string }) => {
+          cleanup();
+          reject(new Error(payload?.message || 'Failed to dispatch whisper.'));
+        };
+
+        const cleanup = () => {
+          clearTimeout(timeout);
+          s.off('proctor:whisper:ack', onAck);
+          s.off('proctor:error', onError);
+        };
+
+        s.once('proctor:whisper:ack', onAck);
+        s.once('proctor:error', onError);
+        s.emit('proctor:whisper', { submissionId, message, priority });
+      });
+    },
+    [],
+  );
+
   const activeCount = participants.filter((p) => p.isConnected).length;
 
   return {
@@ -149,5 +227,7 @@ export function useExamMonitor(examId: string | undefined): ExamMonitorData {
     isLoading,
     error,
     refetchStats: fetchInitialData,
+    sendBroadcast,
+    sendWhisper,
   };
 }

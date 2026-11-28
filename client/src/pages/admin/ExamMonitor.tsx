@@ -8,9 +8,14 @@ import {
   IconAlert,
   IconCheck,
   IconClipboard,
+  IconLock,
   IconRefresh,
   IconUsers,
 } from '../../components/ui/Icons';
+import {
+  ProctorMessengerModal,
+  type WhisperTarget,
+} from '../../components/admin/ProctorMessengerModal';
 
 function formatCountdown(totalSec: number | null): string {
   if (totalSec === null || totalSec <= 0) return '00:00:00';
@@ -51,10 +56,21 @@ export function ExamMonitor() {
     isLoading,
     error,
     refetchStats,
+    sendBroadcast,
+    sendWhisper,
   } = useExamMonitor(id);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'offline'>('all');
+  const [messengerOpen, setMessengerOpen] = useState(false);
+  const [messengerMode, setMessengerMode] = useState<'broadcast' | 'whisper'>('broadcast');
+  const [whisperTarget, setWhisperTarget] = useState<WhisperTarget | null>(null);
+  const [toastMessage, setToastMessage] = useState('');
+
+  const triggerToast = (msg: string) => {
+    setToastMessage(msg);
+    setTimeout(() => setToastMessage(''), 4500);
+  };
 
   if (isLoading) {
     return (
@@ -120,6 +136,20 @@ export function ExamMonitor() {
           </span>
         </div>
       )}
+
+      <button
+        type="button"
+        onClick={() => {
+          setMessengerMode('broadcast');
+          setWhisperTarget(null);
+          setMessengerOpen(true);
+        }}
+        className="button button--highlight button--sm"
+        style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontWeight: 600 }}
+        title="Broadcast an official announcement to all examinees in this hall"
+      >
+        <span>📢 Broadcast to All</span>
+      </button>
 
       <button
         type="button"
@@ -317,13 +347,36 @@ export function ExamMonitor() {
                       </td>
 
                       <td style={{ textAlign: 'right' }}>
-                        <button
-                          type="button"
-                          onClick={() => navigate(`/dashboard/exams/${id}/submissions`)}
-                          className="btn-card-secondary"
-                        >
-                          View
-                        </button>
+                        <div style={{ display: 'inline-flex', gap: '0.45rem', alignItems: 'center', justifyContent: 'flex-end' }}>
+                          {p.isConnected && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMessengerMode('whisper');
+                                setWhisperTarget({
+                                  submissionId: p.submissionId,
+                                  studentName: p.studentName,
+                                  studentRegNumber: p.studentRegNumber,
+                                });
+                                setMessengerOpen(true);
+                              }}
+                              className="button button--secondary button--sm"
+                              style={{ padding: '0.22rem 0.55rem', fontSize: '0.74rem', gap: '0.25rem' }}
+                              title={`Send private whisper to ${p.studentName}`}
+                            >
+                              <IconLock size={12} />
+                              <span>Whisper</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/dashboard/exams/${id}/submissions`)}
+                            className="btn-card-secondary"
+                            style={{ padding: '0.22rem 0.55rem', fontSize: '0.74rem' }}
+                          >
+                            View
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -338,7 +391,7 @@ export function ExamMonitor() {
           <div className="card-header">
             <div>
               <h2 className="card-title">Activity Audit</h2>
-              <p className="panel-subtitle">Session joins, leaves, and submissions</p>
+              <p className="panel-subtitle">Session joins, leaves, broadcasts &amp; whispers</p>
             </div>
             <span className="dash-assessment-pill">{events.length} events</span>
           </div>
@@ -355,10 +408,16 @@ export function ExamMonitor() {
               events.map((ev, i) => {
                 const isJoin = ev.type === 'joined';
                 const isLeave = ev.type === 'left';
+                const isBroadcast = ev.type === 'broadcast' || ev.message?.includes('Broadcast');
+                const isWhisper = ev.type === 'whisper' || ev.message?.includes('Whisper');
                 const isSubmit =
                   ev.message?.includes('submitted') || ev.message?.includes('answers');
 
-                const variant = isSubmit
+                const variant = isBroadcast
+                  ? 'event-broadcast'
+                  : isWhisper
+                  ? 'event-whisper'
+                  : isSubmit
                   ? 'event-submit'
                   : isJoin
                   ? 'event-join'
@@ -369,7 +428,11 @@ export function ExamMonitor() {
                 return (
                   <div key={i} className={`monitor-event-item ${variant}`}>
                     <span className="monitor-event-icon">
-                      {isSubmit ? (
+                      {isBroadcast ? (
+                        <span style={{ fontSize: '13px' }}>📢</span>
+                      ) : isWhisper ? (
+                        <IconLock size={14} />
+                      ) : isSubmit ? (
                         <IconCheck size={14} />
                       ) : isLeave ? (
                         <IconAlert size={14} />
@@ -393,6 +456,49 @@ export function ExamMonitor() {
           </div>
         </div>
       </div>
+
+      {/* Floating Success Toast */}
+      {toastMessage && (
+        <div
+          style={{
+            position: 'fixed',
+            bottom: '24px',
+            right: '24px',
+            zIndex: 99999,
+            background: 'var(--color-navy)',
+            color: '#ffffff',
+            padding: '0.75rem 1.25rem',
+            borderRadius: 'var(--radius-lg)',
+            boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.25)',
+            fontSize: '0.86rem',
+            fontWeight: 600,
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.5rem',
+            animation: 'proctorPopIn 0.25s ease-out forwards',
+          }}
+        >
+          <IconCheck size={15} style={{ color: '#10b981' }} />
+          <span>{toastMessage}</span>
+        </div>
+      )}
+
+      {/* Proctor Messenger Modal (Broadcast or Whisper) */}
+      <ProctorMessengerModal
+        isOpen={messengerOpen}
+        mode={messengerMode}
+        target={whisperTarget}
+        activeCount={activeCount}
+        onClose={() => setMessengerOpen(false)}
+        onSendBroadcast={async (msg, pri) => {
+          await sendBroadcast(msg, pri);
+          triggerToast('📢 Official announcement broadcasted to all students.');
+        }}
+        onSendWhisper={async (subId, msg, pri) => {
+          await sendWhisper(subId, msg, pri);
+          triggerToast(`🔒 Private whisper delivered to ${whisperTarget?.studentName || 'student'}.`);
+        }}
+      />
     </div>
   );
 }

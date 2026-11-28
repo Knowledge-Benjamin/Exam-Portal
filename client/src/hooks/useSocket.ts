@@ -2,6 +2,18 @@ import { useEffect, useState, useRef, useCallback } from 'react';
 import { io, Socket } from 'socket.io-client';
 import axios from 'axios';
 import { AUTOSAVE_INTERVAL_MS } from '../utils/constants';
+import { playBroadcastChime, playWhisperChime } from '../utils/audioChime';
+
+export interface ProctorNotice {
+  id: string;
+  type: 'broadcast' | 'whisper';
+  senderName: string;
+  studentName?: string;
+  studentRegNumber?: string;
+  message: string;
+  priority: 'normal' | 'urgent';
+  timestamp: string;
+}
 
 interface UseSocketResult {
   socket: Socket | null;
@@ -9,6 +21,10 @@ interface UseSocketResult {
   remainingSeconds: number | null;
   lastSaved: string | null;
   forceSubmitMsg: string | null;
+  activeNotice: ProctorNotice | null;
+  noticesHistory: ProctorNotice[];
+  dismissNotice: () => void;
+  setActiveNotice: (notice: ProctorNotice | null) => void;
   triggerSave: (answers: Record<string, string>) => void;
 }
 
@@ -18,9 +34,15 @@ export function useSocket(examId: string, initialAnswers: Record<string, string>
   const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
   const [lastSaved, setLastSaved] = useState<string | null>(null);
   const [forceSubmitMsg, setForceSubmitMsg] = useState<string | null>(null);
+  const [activeNotice, setActiveNotice] = useState<ProctorNotice | null>(null);
+  const [noticesHistory, setNoticesHistory] = useState<ProctorNotice[]>([]);
   
   const answersRef = useRef(initialAnswers);
   const savedAnswersRef = useRef(initialAnswers); // To track dirty state
+
+  const dismissNotice = useCallback(() => {
+    setActiveNotice(null);
+  }, []);
 
   // Update ref when component state changes
   useEffect(() => {
@@ -119,6 +141,20 @@ export function useSocket(examId: string, initialAnswers: Record<string, string>
       setForceSubmitMsg(payload.message);
     });
 
+    s.on('proctor:announcement', (payload: ProctorNotice) => {
+      console.info('[socket-client] proctor announcement received:', payload);
+      setActiveNotice(payload);
+      setNoticesHistory((prev) => [payload, ...prev.filter((p) => p.id !== payload.id)]);
+      playBroadcastChime();
+    });
+
+    s.on('proctor:whisper', (payload: ProctorNotice) => {
+      console.info('[socket-client] proctor whisper received:', payload);
+      setActiveNotice(payload);
+      setNoticesHistory((prev) => [payload, ...prev.filter((p) => p.id !== payload.id)]);
+      playWhisperChime();
+    });
+
     s.on('connect_error', (err) => {
       console.warn('[socket-client] connection error, relying on REST:', err.message);
       setIsConnected(false);
@@ -151,5 +187,16 @@ export function useSocket(examId: string, initialAnswers: Record<string, string>
     };
   }, [examId, examToken, saveViaRest]);
 
-  return { socket, isConnected, remainingSeconds, lastSaved, forceSubmitMsg, triggerSave };
+  return {
+    socket,
+    isConnected,
+    remainingSeconds,
+    lastSaved,
+    forceSubmitMsg,
+    activeNotice,
+    noticesHistory,
+    dismissNotice,
+    setActiveNotice,
+    triggerSave,
+  };
 }

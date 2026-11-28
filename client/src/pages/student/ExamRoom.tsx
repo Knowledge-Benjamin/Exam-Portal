@@ -8,6 +8,7 @@ import { ExamEditor } from '../../components/editor/ExamEditor';
 import { QuestionAnswer } from '../../components/editor/QuestionAnswer';
 import { formatCountdown } from '../../utils/formatters';
 import { IconAlert, IconCheck, IconCode, IconLock, IconUpload, IconX } from '../../components/ui/Icons';
+import { ProctorRibbon, ProctorRibbonBadge } from '../../components/exam/ProctorRibbon';
 
 type Answers = Record<string, string>;
 
@@ -103,7 +104,16 @@ export function ExamRoom() {
     },
   });
 
-  const { isConnected, remainingSeconds, lastSaved, forceSubmitMsg } = useSocket(id!, answers, examToken);
+  const {
+    isConnected,
+    remainingSeconds,
+    lastSaved,
+    forceSubmitMsg,
+    activeNotice,
+    noticesHistory,
+    dismissNotice,
+    setActiveNotice,
+  } = useSocket(id!, answers, examToken);
 
   const answersRef = useRef<Answers>({});
   useEffect(() => {
@@ -394,6 +404,14 @@ export function ExamRoom() {
 
   return (
     <div className="exam-room-shell">
+      {/* Proctor Live Whisper & Broadcast Ribbon */}
+      <ProctorRibbon
+        activeNotice={activeNotice}
+        noticesHistory={noticesHistory}
+        onDismissActive={dismissNotice}
+        onSelectNotice={setActiveNotice}
+      />
+
       {/* Violation Alert Banner */}
       {violationMsg && (
         <div className="exam-room-violation-banner">
@@ -448,6 +466,21 @@ export function ExamRoom() {
                 <span style={{ color: 'var(--color-blue)', fontWeight: 700, fontSize: '0.75rem' }}>{progress}%</span>
               </div>
             </div>
+          )}
+
+          {/* Pinned Proctor Notices Badge */}
+          {noticesHistory.length > 0 && (
+            <ProctorRibbonBadge
+              count={noticesHistory.length}
+              hasUnreadWhisper={noticesHistory.some((n) => n.type === 'whisper')}
+              onClick={() => {
+                if (activeNotice) {
+                  dismissNotice();
+                } else if (noticesHistory.length > 0) {
+                  setActiveNotice(noticesHistory[0]);
+                }
+              }}
+            />
           )}
 
           {/* Timer */}

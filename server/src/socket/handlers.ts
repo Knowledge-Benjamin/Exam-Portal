@@ -1,7 +1,7 @@
 import { Server, Socket } from 'socket.io';
 import { desc, eq } from 'drizzle-orm';
 import { db } from '../db/db';
-import { examRoomEvents } from '../db/schema';
+import { examRoomEvents, users } from '../db/schema';
 import { verifyAccessToken, verifyExamToken } from '../utils/token';
 import { saveAnswers, forceSubmitAll, getSubmissionById } from '../services/submissionService';
 import { assertExamOwner, getExamById } from '../services/examService';
@@ -29,7 +29,7 @@ interface StudentPresence {
 }
 
 interface RoomEvent {
-  type: 'joined' | 'left' | 'reconnected';
+  type: 'joined' | 'left' | 'reconnected' | 'broadcast' | 'whisper';
   submissionId: string;
   studentName: string;
   studentRegNumber: string;
@@ -44,6 +44,20 @@ const MAX_ROOM_LOGS = 100;
 
 const teacherRoomName = (examId: string) => `exam:${examId}:teachers`;
 let ioInstance: Server | null = null;
+
+async function getTeacherDisplayName(userId?: string): Promise<string> {
+  if (!userId) return 'Exam Invigilator';
+  try {
+    const [u] = await db
+      .select({ fullName: users.fullName })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    return u?.fullName || 'Exam Invigilator';
+  } catch {
+    return 'Exam Invigilator';
+  }
+}
 
 export function notifyStudentSubmitted(
   examId: string,
@@ -123,6 +137,9 @@ function pushRoomEvent(io: Server, examId: string, event: RoomEvent) {
 }
 
 async function persistRoomEvent(examId: string, event: RoomEvent) {
+  if (event.type !== 'joined' && event.type !== 'left' && event.type !== 'reconnected') {
+    return;
+  }
   await db.insert(examRoomEvents).values({
     examId,
     submissionId: event.submissionId,
@@ -276,6 +293,154 @@ export function registerSocketHandlers(io: Server): void {
       }
       socket.emit('exam:room:logs', getRoomLogs(s.examId));
       emitRoomState(io, s.examId);
+
+      // Handle Global Proctor Announcement / Broadcast
+      socket.on(
+        'proctor:broadcast',
+        async (payload: { message?: string; priority?: 'normal' | 'urgent' }) => {
+          try {
+            const rawMsg = typeof payload?.message === 'string' ? payload.message.trim() : '';
+            if (!rawMsg) {
+              socket.emit('proctor:error', { message: 'Announcement message cannot be empty' });
+              return;
+            }
+            if (rawMsg.length > 1000) {
+              socket.emit('proctor:error', { message: 'Message exceeds maximum length (1000 chars)' });
+              return;
+            }
+
+            const teacherName = await getTeacherDisplayName(s.userId);
+            const priority = payload?.priority === 'urgent' ? 'urgent' : 'normal';
+            const now = new Date();
+            const broadcastId = `bcast_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+
+            const announcementPayload = {
+              id: broadcastId,
+              examId: s.examId,
+              type: 'broadcast' as const,
+              senderName: teacherName,
+              message: rawMsg,
+              priority,
+              timestamp: now.toISOString(),
+            };
+
+            // Emit to all students currently connected to this exam room
+            io.to(`exam:${s.examId}`).emit('proctor:announcement', announcementPayload);
+
+            // Echo to all teachers watching this exam
+            io.to(teacherRoomName(s.examId)).emit('proctor:announcement', announcementPayload);
+
+            // Record in live activity audit log
+            pushRoomEvent(io, s.examId, {
+              type: 'broadcast',
+              submissionId: 'broadcast',
+              studentName: 'All Examinees',
+              studentRegNumber: 'GLOBAL',
+              timestamp: now.toISOString(),
+              message: `📢 Broadcast: "${rawMsg}"`,
+            });
+
+            socket.emit('proctor:broadcast:ack', { id: broadcastId, timestamp: now.toISOString() });
+            console.info('[socket] proctor broadcast dispatched:', {
+              examId: s.examId,
+              teacherName,
+              priority,
+            });
+          } catch (err: any) {
+            console.error('[socket] broadcast error:', err);
+            socket.emit('proctor:error', { message: 'Failed to dispatch broadcast' });
+          }
+        },
+      );
+
+      // Handle Targeted Proctor "Live Whisper" to an individual examinee
+      socket.on(
+        'proctor:whisper',
+        async (payload: { submissionId?: string; message?: string; priority?: 'normal' | 'urgent' }) => {
+          try {
+            const rawMsg = typeof payload?.message === 'string' ? payload.message.trim() : '';
+            const targetSubmissionId =
+              typeof payload?.submissionId === 'string' ? payload.submissionId.trim() : '';
+
+            if (!targetSubmissionId) {
+              socket.emit('proctor:error', { message: 'Target examinee submissionId is required' });
+              return;
+            }
+            if (!rawMsg) {
+              socket.emit('proctor:error', { message: 'Whisper message cannot be empty' });
+              return;
+            }
+            if (rawMsg.length > 1000) {
+              socket.emit('proctor:error', { message: 'Message exceeds maximum length (1000 chars)' });
+              return;
+            }
+
+            const presenceMap = getPresenceMap(s.examId);
+            const presence = presenceMap.get(targetSubmissionId);
+            let studentName = presence?.studentName;
+            let studentRegNumber = presence?.studentRegNumber;
+
+            if (!studentName) {
+              const sub = await getSubmissionById(targetSubmissionId).catch(() => null);
+              if (sub) {
+                studentName = sub.studentName ?? 'Examinee';
+                studentRegNumber = sub.studentRegNumber ?? 'ID';
+              } else {
+                studentName = 'Examinee';
+                studentRegNumber = 'ID';
+              }
+            }
+
+            const teacherName = await getTeacherDisplayName(s.userId);
+            const priority = payload?.priority === 'urgent' ? 'urgent' : 'normal';
+            const now = new Date();
+            const whisperId = `whisp_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+
+            const whisperPayload = {
+              id: whisperId,
+              examId: s.examId,
+              type: 'whisper' as const,
+              submissionId: targetSubmissionId,
+              senderName: teacherName,
+              studentName,
+              studentRegNumber,
+              message: rawMsg,
+              priority,
+              timestamp: now.toISOString(),
+            };
+
+            // Dispatch strictly to that student's private socket room
+            const privateStudentRoom = `exam:${s.examId}:student:${targetSubmissionId}`;
+            io.to(privateStudentRoom).emit('proctor:whisper', whisperPayload);
+
+            // Log to invigilator room so all invigilators see proctor warnings
+            io.to(teacherRoomName(s.examId)).emit('proctor:whisper:logged', whisperPayload);
+
+            // Record in live activity audit log
+            pushRoomEvent(io, s.examId, {
+              type: 'whisper',
+              submissionId: targetSubmissionId,
+              studentName: studentName ?? 'Examinee',
+              studentRegNumber: studentRegNumber ?? 'ID',
+              timestamp: now.toISOString(),
+              message: `🔒 Whisper to ${studentName} (${studentRegNumber}): "${rawMsg}"`,
+            });
+
+            socket.emit('proctor:whisper:ack', { id: whisperId, timestamp: now.toISOString() });
+            console.info('[socket] proctor whisper dispatched:', {
+              examId: s.examId,
+              targetSubmissionId,
+              studentName,
+              teacherName,
+              priority,
+            });
+          } catch (err: any) {
+            console.error('[socket] whisper error:', err);
+            socket.emit('proctor:error', { message: 'Failed to send whisper' });
+          }
+        },
+      );
+
       return;
     }
 
@@ -287,6 +452,18 @@ export function registerSocketHandlers(io: Server): void {
     }
 
     socket.join(room);
+
+    // Join dedicated private channel for personal proctor whispers
+    const privateStudentRoom = `exam:${s.examId}:student:${s.submissionId}`;
+    socket.join(privateStudentRoom);
+
+    // Reject any unauthorized attempt by a student to broadcast or whisper
+    socket.on('proctor:broadcast', () => {
+      socket.emit('exam:error', { message: 'Unauthorized action.' });
+    });
+    socket.on('proctor:whisper', () => {
+      socket.emit('exam:error', { message: 'Unauthorized action.' });
+    });
 
     // Start or resume timer for this exam room
     startExamTimer(io, s.examId);
