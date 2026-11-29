@@ -95,6 +95,7 @@ export interface Submission {
   submissionFileName?: string;
   submissionFileType?: string;
   submissionFileSize?: number;
+  forensicsTimeline?: any[];
   createdAt: string;
   updatedAt: string;
 }

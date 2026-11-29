@@ -15,6 +15,11 @@ export interface ProctorNotice {
   timestamp: string;
 }
 
+export interface UseSocketOptions {
+  getForensics?: () => any[];
+  onRestored?: (answers: Record<string, string>) => void;
+}
+
 interface UseSocketResult {
   socket: Socket | null;
   isConnected: boolean;
@@ -28,7 +33,12 @@ interface UseSocketResult {
   triggerSave: (answers: Record<string, string>) => void;
 }
 
-export function useSocket(examId: string, initialAnswers: Record<string, string>, examToken?: string): UseSocketResult {
+export function useSocket(
+  examId: string,
+  initialAnswers: Record<string, string>,
+  examToken?: string,
+  options?: UseSocketOptions,
+): UseSocketResult {
   const [socket, setSocket] = useState<Socket | null>(null);
   const [isConnected, setIsConnected] = useState(false);
   const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
@@ -39,6 +49,11 @@ export function useSocket(examId: string, initialAnswers: Record<string, string>
   
   const answersRef = useRef(initialAnswers);
   const savedAnswersRef = useRef(initialAnswers); // To track dirty state
+  const optionsRef = useRef(options);
+
+  useEffect(() => {
+    optionsRef.current = options;
+  }, [options]);
 
   const dismissNotice = useCallback(() => {
     setActiveNotice(null);
@@ -52,7 +67,8 @@ export function useSocket(examId: string, initialAnswers: Record<string, string>
   // Fallback REST auto-save when WebSocket is unavailable or disconnected
   const saveViaRest = useCallback(async (answers: Record<string, string>) => {
     try {
-      const res = await axios.put('/seb/submission/save', { answers }, {
+      const forensics = optionsRef.current?.getForensics?.();
+      const res = await axios.put('/seb/submission/save', { answers, forensics }, {
         withCredentials: true,
         headers: examToken ? { Authorization: `Bearer ${examToken}`, 'x-exam-token': examToken } : {},
       });
@@ -79,8 +95,9 @@ export function useSocket(examId: string, initialAnswers: Record<string, string>
     const saved = JSON.stringify(savedAnswersRef.current);
     if (current === saved) return;
 
+    const forensics = optionsRef.current?.getForensics?.();
     if (socket && isConnected) {
-      socket.emit('exam:autosave', { answers });
+      socket.emit('exam:autosave', { answers, forensics });
       savedAnswersRef.current = answers;
     } else {
       saveViaRest(answers);
@@ -110,7 +127,8 @@ export function useSocket(examId: string, initialAnswers: Record<string, string>
       const current = JSON.stringify(answersRef.current);
       const saved = JSON.stringify(savedAnswersRef.current);
       if (current !== saved) {
-        s.emit('exam:autosave', { answers: answersRef.current });
+        const forensics = optionsRef.current?.getForensics?.();
+        s.emit('exam:autosave', { answers: answersRef.current, forensics });
         savedAnswersRef.current = answersRef.current;
       }
     });
@@ -128,10 +146,18 @@ export function useSocket(examId: string, initialAnswers: Record<string, string>
       setLastSaved(payload.savedAt);
     });
 
+    s.on('exam:restored', (payload: { answers: Record<string, string>; isFinal?: boolean }) => {
+      console.info('[socket-client] exam:restored event received from server');
+      if (optionsRef.current?.onRestored && payload?.answers) {
+        optionsRef.current.onRestored(payload.answers);
+      }
+    });
+
     s.on('exam:force-save', (_payload: { message: string }) => {
       const answerState = answersRef.current;
+      const forensics = optionsRef.current?.getForensics?.();
       if (s.connected) {
-        s.emit('exam:autosave', { answers: answerState });
+        s.emit('exam:autosave', { answers: answerState, forensics });
       } else {
         saveViaRest(answerState);
       }
@@ -172,8 +198,9 @@ export function useSocket(examId: string, initialAnswers: Record<string, string>
       const currentStr = JSON.stringify(answers);
       const savedStr = JSON.stringify(savedAnswersRef.current);
       if (currentStr !== savedStr) {
+        const forensics = optionsRef.current?.getForensics?.();
         if (s.connected) {
-          s.emit('exam:autosave', { answers });
+          s.emit('exam:autosave', { answers, forensics });
           savedAnswersRef.current = answers;
         } else {
           saveViaRest(answers);

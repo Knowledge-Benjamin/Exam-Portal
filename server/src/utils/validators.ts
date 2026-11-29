@@ -132,6 +132,7 @@ export const examJoinSchema = z.object({
 export const saveAnswersSchema = z.object({
   // Keys are either question UUIDs (builder exams) or 'freeform' (PDF exams)
   answers: z.record(z.string().min(1), z.string().max(500_000)),
+  forensics: z.array(z.any()).optional(),
 });
 
 export const markSubmissionSchema = z.object({

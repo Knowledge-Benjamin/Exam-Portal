@@ -532,12 +532,13 @@ export function registerSocketHandlers(io: Server): void {
     // Auto-save event from client
     socket.on(
       'exam:autosave',
-      async (payload: { answers: Record<string, string>; sebHash?: string }) => {
+      async (payload: { answers: Record<string, string>; sebHash?: string; forensics?: any[] }) => {
         try {
           const updated = await saveAnswers(
             s.submissionId!,
             payload.answers,
             payload.sebHash ?? '',
+            payload.forensics,
           );
           s.emit('exam:autosave:ack', { savedAt: updated.updatedAt });
         } catch (err: unknown) {

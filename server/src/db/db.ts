@@ -149,5 +149,9 @@ export async function runMigrations(): Promise<void> {
 
     // Log warning and allow server to proceed so container does not crash-loop
     console.warn('[db] Migration warning, proceeding with current database schema:', err.message || err);
+  } finally {
+    try {
+      await sql`ALTER TABLE "submissions" ADD COLUMN IF NOT EXISTS "forensics_timeline" jsonb DEFAULT '[]'::jsonb`;
+    } catch {}
   }
 }

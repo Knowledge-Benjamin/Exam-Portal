@@ -343,8 +343,8 @@ router.put(
   sebGuard,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const { answers } = saveAnswersSchema.parse(req.body);
-      const sub = await saveAnswers(req.examSession!.submissionId, answers, 'rest-save');
+      const { answers, forensics } = saveAnswersSchema.parse(req.body);
+      const sub = await saveAnswers(req.examSession!.submissionId, answers, 'rest-save', forensics);
       res.json({ savedAt: sub.updatedAt });
     } catch (err) {
       next(err);
@@ -363,8 +363,8 @@ router.post(
   sebGuard,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const { answers } = saveAnswersSchema.parse(req.body);
-      const sub = await finalSubmit(req.examSession!.submissionId, answers, 'rest-submit');
+      const { answers, forensics } = saveAnswersSchema.parse(req.body);
+      const sub = await finalSubmit(req.examSession!.submissionId, answers, 'rest-submit', false, forensics);
 
       // Notify live teacher room monitor
       try {

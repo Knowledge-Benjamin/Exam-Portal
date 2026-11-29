@@ -9,6 +9,7 @@ import { QuestionAnswer } from '../../components/editor/QuestionAnswer';
 import { formatCountdown } from '../../utils/formatters';
 import { IconAlert, IconCheck, IconCode, IconLock, IconUpload, IconX } from '../../components/ui/Icons';
 import { ProctorRibbon, ProctorRibbonBadge } from '../../components/exam/ProctorRibbon';
+import { ForensicsTracker, mergeRecoveredAnswers, countWords } from '../../utils/forensicsTracker';
 
 type Answers = Record<string, string>;
 
@@ -24,11 +25,25 @@ export function ExamRoom() {
   const examToken = (location.state as any)?.examToken ||
     (id ? sessionStorage.getItem(`exam_token_${id}`) : null) ||
     sessionStorage.getItem('current_exam_token') ||
+    (id ? localStorage.getItem(`exam_token_${id}`) : null) ||
+    localStorage.getItem('current_exam_token') ||
     '';
 
   const authHeaders = examToken
     ? { Authorization: `Bearer ${examToken}`, 'x-exam-token': examToken }
     : {};
+
+  // Dual-persist token across sessionStorage and localStorage so browser/SEB relaunches never lose auth
+  useEffect(() => {
+    if (examToken && id) {
+      try {
+        sessionStorage.setItem(`exam_token_${id}`, examToken);
+        sessionStorage.setItem('current_exam_token', examToken);
+        localStorage.setItem(`exam_token_${id}`, examToken);
+        localStorage.setItem('current_exam_token', examToken);
+      } catch {}
+    }
+  }, [examToken, id]);
 
   const [exam, setExam] = useState<Exam | null>(null);
   const [questions, setQuestions] = useState<Question[]>([]);
@@ -104,6 +119,22 @@ export function ExamRoom() {
     },
   });
 
+  const trackerRef = useRef<ForensicsTracker | null>(null);
+  if (!trackerRef.current && id) {
+    trackerRef.current = new ForensicsTracker(id, 'session');
+  }
+
+  // Robust answer reconciliation when socket reconnects with server
+  const handleRestored = useCallback((serverAnswers: Record<string, string>) => {
+    setAnswers((prev) => {
+      const merged = mergeRecoveredAnswers(serverAnswers, prev);
+      try {
+        localStorage.setItem(`exam_draft_answers_${id}`, JSON.stringify(merged));
+      } catch {}
+      return merged;
+    });
+  }, [id]);
+
   const {
     isConnected,
     remainingSeconds,
@@ -113,7 +144,10 @@ export function ExamRoom() {
     noticesHistory,
     dismissNotice,
     setActiveNotice,
-  } = useSocket(id!, answers, examToken);
+  } = useSocket(id!, answers, examToken, {
+    getForensics: () => trackerRef.current?.getEvents() || [],
+    onRestored: handleRestored,
+  });
 
   const answersRef = useRef<Answers>({});
   useEffect(() => {
@@ -138,7 +172,8 @@ export function ExamRoom() {
 
   useEffect(() => {
     if (forceSubmitMsg) {
-      axios.post('/seb/submission/submit', { answers: answersRef.current }, { withCredentials: true, headers: authHeaders }).catch(() => {});
+      const currentForensics = trackerRef.current?.getEvents() || [];
+      axios.post('/seb/submission/submit', { answers: answersRef.current, forensics: currentForensics }, { withCredentials: true, headers: authHeaders }).catch(() => {});
       if (id) {
         try {
           localStorage.removeItem(`exam_draft_answers_${id}`);
@@ -219,18 +254,28 @@ export function ExamRoom() {
       const sub = subRes.data.submission;
       setSubmission(sub);
 
-      let loadedAnswers: Answers = {};
-      if (sub?.answers) {
-        loadedAnswers = sub.answers;
-      } else {
-        try {
-          const cached = localStorage.getItem(`exam_draft_answers_${id}`);
-          if (cached) {
-            loadedAnswers = JSON.parse(cached);
-          }
-        } catch {}
+      let localDraft: Answers = {};
+      try {
+        const cached = localStorage.getItem(`exam_draft_answers_${id}`);
+        if (cached) {
+          localDraft = JSON.parse(cached);
+        }
+      } catch {}
+
+      const serverAnswers = sub?.answers || {};
+      const mergedAnswers = mergeRecoveredAnswers(serverAnswers, localDraft);
+      setAnswers(mergedAnswers);
+      try {
+        localStorage.setItem(`exam_draft_answers_${id}`, JSON.stringify(mergedAnswers));
+      } catch {}
+
+      // Re-initialize forensic tracker with verified student identity & log entry
+      if (sub?.id) {
+        trackerRef.current = new ForensicsTracker(id!, sub.id);
+        if (sub.studentName) {
+          trackerRef.current.logJoin(sub.studentName, sub.studentRegNumber);
+        }
       }
-      setAnswers(loadedAnswers);
 
       if (questionsRes.data.questions?.length > 0) {
         setActiveQuestionId(questionsRes.data.questions[0].id);
@@ -250,7 +295,11 @@ export function ExamRoom() {
       } catch {}
       return next;
     });
-  }, [id]);
+
+    const qIdx = questions.findIndex((q) => q.id === questionId);
+    const label = qIdx >= 0 ? `Question ${qIdx + 1}` : 'Question';
+    trackerRef.current?.analyzeTextChange(questionId, val, label);
+  }, [id, questions]);
 
   const handleFreeformChange = useCallback((html: string) => {
     setAnswers((prev) => {
@@ -260,6 +309,8 @@ export function ExamRoom() {
       } catch {}
       return next;
     });
+
+    trackerRef.current?.analyzeTextChange('freeform', html, 'Essay Answer');
   }, [id]);
 
   const handleFinalSubmit = async () => {
@@ -274,9 +325,13 @@ export function ExamRoom() {
 
     setIsSubmitting(true);
     try {
+      const totalWords = Object.values(answers).reduce((acc, curr) => acc + countWords(curr), 0);
+      trackerRef.current?.logSubmissionConfirmed(totalWords, submission?.submissionFileName || undefined);
+      const currentForensics = trackerRef.current?.getEvents() || [];
+
       await axios.post(
         '/seb/submission/submit',
-        { answers },
+        { answers, forensics: currentForensics },
         { withCredentials: true, headers: authHeaders }
       );
 
@@ -352,6 +407,10 @@ export function ExamRoom() {
         submissionFileId: uploadedId,
         submissionFileName: uploadedName,
       } : null);
+
+      // Log file attachment in forensics
+      trackerRef.current?.logFileAttach(uploadedName, selectedFile.size);
+
       setSelectedFile(null);
     } catch (err: any) {
       setFileUploadError(err.response?.data?.error || 'Failed to upload file.');
@@ -359,6 +418,63 @@ export function ExamRoom() {
       setIsUploadingFile(false);
     }
   };
+
+  // Track permitted application switches or window blurs
+  const blurStartTimeRef = useRef<number | null>(null);
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (!examActive) return;
+
+      const firstApp = exam?.sebSettings?.permittedProcesses?.[0]?.title ||
+        exam?.sebSettings?.permittedProcesses?.[0]?.executable ||
+        'Permitted Application';
+
+      if (document.hidden) {
+        blurStartTimeRef.current = Date.now();
+        trackerRef.current?.logAppSwitch(firstApp, allowExternalApps);
+      } else {
+        if (blurStartTimeRef.current) {
+          const duration = Math.round((Date.now() - blurStartTimeRef.current) / 1000);
+          blurStartTimeRef.current = null;
+          if (allowExternalApps && duration >= 2) {
+            trackerRef.current?.logAppReturn(duration, firstApp);
+          }
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [examActive, allowExternalApps, exam]);
+
+  // Log proctor broadcasts and whispers in student forensics stream
+  const lastLoggedNoticeRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (activeNotice && activeNotice.id !== lastLoggedNoticeRef.current) {
+      lastLoggedNoticeRef.current = activeNotice.id;
+      if (activeNotice.type === 'whisper') {
+        trackerRef.current?.logWhisperReceived(activeNotice.senderName, activeNotice.message);
+      } else {
+        trackerRef.current?.logBroadcastReceived(activeNotice.senderName, activeNotice.message);
+      }
+    }
+  }, [activeNotice]);
+
+  // BeforeUnload guard to protect active examinees from accidental close/reload
+  useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (examActive) {
+        try {
+          localStorage.setItem(`exam_draft_answers_${id}`, JSON.stringify(answersRef.current));
+        } catch {}
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [examActive, id]);
 
   if (isLoading) {
     return (

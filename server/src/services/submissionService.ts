@@ -79,6 +79,7 @@ export async function saveAnswers(
   submissionId: string,
   answers: Record<string, string>,
   sebHash: string,
+  forensics?: any[],
 ) {
   const existing = await getSubmissionById(submissionId);
 
@@ -91,9 +92,44 @@ export async function saveAnswers(
     answersToStore.freeformPlain = htmlToPlain(answersToStore.freeform);
   }
 
+  const updates: Record<string, any> = {
+    answers: answersToStore,
+    sebRequestHash: sebHash,
+    updatedAt: new Date(),
+  };
+
+  if (Array.isArray(forensics) && forensics.length > 0) {
+    const existingTimeline = Array.isArray(existing.forensicsTimeline) ? existing.forensicsTimeline : [];
+    const existingIds = new Set(existingTimeline.map((e: any) => e.id));
+    const newItems = forensics.filter((e: any) => e && e.id && !existingIds.has(e.id));
+    updates.forensicsTimeline = [...existingTimeline, ...newItems];
+  }
+
   const [updated] = await db
     .update(submissions)
-    .set({ answers: answersToStore, sebRequestHash: sebHash, updatedAt: new Date() })
+    .set(updates)
+    .where(eq(submissions.id, existing.id))
+    .returning();
+
+  return updated;
+}
+
+export async function saveForensicEvents(submissionId: string, newEvents: any[]) {
+  const existing = await getSubmissionById(submissionId);
+  if (!existing) return null;
+
+  const existingTimeline = Array.isArray(existing.forensicsTimeline) ? existing.forensicsTimeline : [];
+  const existingIds = new Set(existingTimeline.map((e: any) => e.id));
+  const newItems = (newEvents || []).filter((e: any) => e && e.id && !existingIds.has(e.id));
+
+  if (newItems.length === 0) return existing;
+
+  const [updated] = await db
+    .update(submissions)
+    .set({
+      forensicsTimeline: [...existingTimeline, ...newItems],
+      updatedAt: new Date(),
+    })
     .where(eq(submissions.id, existing.id))
     .returning();
 
@@ -132,6 +168,7 @@ export async function finalSubmit(
   answers: Record<string, string>,
   sebHash: string,
   forcedSubmit: boolean = false,
+  forensics?: any[],
 ) {
   const existing = await getSubmissionById(submissionId);
 
@@ -144,16 +181,25 @@ export async function finalSubmit(
     answersToStore.freeformPlain = htmlToPlain(answersToStore.freeform);
   }
 
+  const updates: Record<string, any> = {
+    answers: answersToStore,
+    isFinal: true,
+    submittedAt: new Date(),
+    forcedSubmit,
+    sebRequestHash: sebHash,
+    updatedAt: new Date(),
+  };
+
+  if (Array.isArray(forensics) && forensics.length > 0) {
+    const existingTimeline = Array.isArray(existing.forensicsTimeline) ? existing.forensicsTimeline : [];
+    const existingIds = new Set(existingTimeline.map((e: any) => e.id));
+    const newItems = forensics.filter((e: any) => e && e.id && !existingIds.has(e.id));
+    updates.forensicsTimeline = [...existingTimeline, ...newItems];
+  }
+
   const [updated] = await db
     .update(submissions)
-    .set({
-      answers: answersToStore,
-      isFinal: true,
-      submittedAt: new Date(),
-      forcedSubmit,
-      sebRequestHash: sebHash,
-      updatedAt: new Date(),
-    })
+    .set(updates)
     .where(eq(submissions.id, existing.id))
     .returning();
 
@@ -175,6 +221,7 @@ export async function getAllSubmissions(examId: string) {
       submissionFileName: submissions.submissionFileName,
       submissionFileType: submissions.submissionFileType,
       submissionFileSize: submissions.submissionFileSize,
+      forensicsTimeline: submissions.forensicsTimeline,
       createdAt: submissions.createdAt,
       updatedAt: submissions.updatedAt,
     })

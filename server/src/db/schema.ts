@@ -144,6 +144,7 @@ export const submissions = pgTable('submissions', {
   submissionFileName: text('submission_file_name'),
   submissionFileType: text('submission_file_type'),
   submissionFileSize: integer('submission_file_size'),
+  forensicsTimeline: jsonb('forensics_timeline').default([]).$type<any[]>(),
   ipAddress: text('ip_address'),
   sebRequestHash: text('seb_request_hash'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),

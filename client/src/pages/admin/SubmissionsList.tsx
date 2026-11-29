@@ -6,6 +6,7 @@ import type { Exam, Submission, Question } from '../../types';
 import { formatDate } from '../../utils/formatters';
 import { useSubmissionStatus } from '../../hooks/useSubmissionStatus';
 import { ExamWorkspaceNav } from '../../components/admin/ExamWorkspaceNav';
+import { ForensicsTimeline } from '../../components/admin/ForensicsTimeline';
 
 // `stripHtml` was removed in favor of rendering sanitized HTML with DOMPurify
 // kept previous logic in git history if plain-text conversion is required later
@@ -37,6 +38,7 @@ export function SubmissionsList() {
   const [error, setError] = useState('');
   
   const [selectedSubmission, setSelectedSubmission] = useState<Submission | null>(null);
+  const [viewTab, setViewTab] = useState<'answers' | 'forensics'>('answers');
   const [marks, setMarks] = useState<number>(0);
   const [teacherNote, setTeacherNote] = useState('');
   const [isSaving, setIsSaving] = useState(false);
@@ -240,6 +242,11 @@ export function SubmissionsList() {
                       <p className="submission-list-item-title">{sub.studentName} ({sub.studentRegNumber})</p>
                       <div className="panel-actions">
                         {getStatusBadge(sub)}
+                        {sub.forensicsTimeline && sub.forensicsTimeline.some((e: any) => e.type === 'abnormal_paste' || e.severity === 'critical') && (
+                          <span className="status-pill status-pill--left" style={{ background: '#fef2f2', color: '#b91c1c', borderColor: '#fca5a5' }} title="Rapid paste spike recorded">
+                            ⚠️ Spikes
+                          </span>
+                        )}
                         {sub.submissionFileId && (
                           <button
                             type="button"
@@ -315,78 +322,138 @@ export function SubmissionsList() {
                 </div>
               </div>
 
-              {selectedSubmission.answers?.freeform ? (
-                <div className="panel-card panel-card--accent essay-content" style={{ color: 'var(--color-text)', lineHeight: 1.7, fontSize: '0.95rem' }} dangerouslySetInnerHTML={{ __html: sanitizeHtml(selectedSubmission.answers.freeform) }} />
-              ) : (
-                questions.map((q, idx) => (
-                  <div key={q.id} className="panel-card panel-card--accent">
-                    <div className="panel-header" style={{ alignItems: 'flex-start' }}>
-                      <div>
-                        <p className="submission-list-item-title">Q{idx + 1}. {q.prompt}</p>
-                      </div>
-                      <span className="status-pill status-pill--muted">
-                        {q.marks} Mark{q.marks !== 1 ? 's' : ''}
-                      </span>
-                    </div>
-                    <div style={{ marginTop: '1rem', padding: '1rem', background: 'var(--color-bg)', borderRadius: '1rem', border: '1px solid var(--color-border)' }}>
-                      <p className="status-label" style={{ marginBottom: '0.75rem' }}>Student's Answer</p>
-                      {selectedSubmission.answers?.[q.id] ? (
-                        q.type === 'long_answer'
-                          ? <div className="essay-content" style={{ color: 'var(--color-text)', fontSize: '0.95rem', lineHeight: '1.7' }} dangerouslySetInnerHTML={{ __html: sanitizeHtml(selectedSubmission.answers[q.id]) }} />
-                          : <p style={{ color: 'var(--color-text)', fontSize: '0.95rem', lineHeight: '1.7' }}>{selectedSubmission.answers[q.id]}</p>
-                      ) : (
-                        <p className="panel-subtitle">No answer provided.</p>
-                      )}
-                    </div>
-                  </div>
-                ))
-              )}
-
-              <div className="panel-card panel-card--accent">
-                <form onSubmit={handleMarkSubmission} className="form-stack">
-                  <div className="form-row form-row--2">
-                    <div className="form-group">
-                      <label className="form-label">Marks (Max {totalPossibleMarks})</label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={totalPossibleMarks}
-                        required
-                        value={marks}
-                        onChange={(e) => setMarks(parseInt(e.target.value) || 0)}
-                        className="form-input"
-                      />
-                    </div>
-                    <div className="form-group">
-                      <label className="form-label" htmlFor="note">Teacher Note (Optional)</label>
-                      <textarea
-                        id="note"
-                        className="form-input"
-                        rows={2}
-                        placeholder="Add feedback for the student..."
-                        value={teacherNote}
-                        onChange={(e) => setTeacherNote(e.target.value)}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="panel-actions" style={{ justifyContent: 'flex-end' }}>
-                    <button
-                      type="submit"
-                      disabled={isSaving || !selectedSubmission.isFinal}
-                      className="button button--highlight button--sm"
-                    >
-                      {isSaving ? 'Saving...' : 'Save Marks'}
-                    </button>
-                  </div>
-
-                  {!selectedSubmission.isFinal && (
-                    <p className="form-status form-status--error" style={{ marginTop: '0.75rem' }}>
-                      Warning: This exam is still in draft state. The student has not submitted it.
-                    </p>
+              {/* View Selector Tabs: Answers vs Keystroke Forensics */}
+              <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.25rem', borderBottom: '1px solid var(--color-border)', paddingBottom: '0.75rem' }}>
+                <button
+                  type="button"
+                  onClick={() => setViewTab('answers')}
+                  className={`dash-tab-btn ${viewTab === 'answers' ? 'active' : ''}`}
+                  style={{
+                    padding: '0.45rem 1rem',
+                    fontSize: '0.84rem',
+                    fontWeight: 600,
+                    borderRadius: '8px',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.45rem',
+                    cursor: 'pointer',
+                    transition: 'all 0.15s ease',
+                  }}
+                >
+                  <svg style={{ width: '1rem', height: '1rem' }} fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
+                  <span>Examination Answers</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewTab('forensics')}
+                  className={`dash-tab-btn ${viewTab === 'forensics' ? 'active' : ''}`}
+                  style={{
+                    padding: '0.45rem 1rem',
+                    fontSize: '0.84rem',
+                    fontWeight: 600,
+                    borderRadius: '8px',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.45rem',
+                    cursor: 'pointer',
+                    transition: 'all 0.15s ease',
+                  }}
+                >
+                  <svg style={{ width: '1rem', height: '1rem' }} fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" /></svg>
+                  <span>Visual Activity &amp; Forensics</span>
+                  {selectedSubmission.forensicsTimeline && selectedSubmission.forensicsTimeline.some((e: any) => e.type === 'abnormal_paste' || e.severity === 'critical') && (
+                    <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#ef4444', display: 'inline-block' }} />
                   )}
-                </form>
+                </button>
               </div>
+
+              {viewTab === 'forensics' ? (
+                <ForensicsTimeline
+                  events={selectedSubmission.forensicsTimeline}
+                  studentName={selectedSubmission.studentName}
+                  studentRegNumber={selectedSubmission.studentRegNumber}
+                  submissionFileName={selectedSubmission.submissionFileName}
+                  submissionFileSize={selectedSubmission.submissionFileSize}
+                  answers={selectedSubmission.answers}
+                  createdAt={selectedSubmission.createdAt ? String(selectedSubmission.createdAt) : null}
+                  submittedAt={selectedSubmission.submittedAt ? String(selectedSubmission.submittedAt) : null}
+                />
+              ) : (
+                <>
+                  {selectedSubmission.answers?.freeform ? (
+                    <div className="panel-card panel-card--accent essay-content" style={{ color: 'var(--color-text)', lineHeight: 1.7, fontSize: '0.95rem' }} dangerouslySetInnerHTML={{ __html: sanitizeHtml(selectedSubmission.answers.freeform) }} />
+                  ) : (
+                    questions.map((q, idx) => (
+                      <div key={q.id} className="panel-card panel-card--accent">
+                        <div className="panel-header" style={{ alignItems: 'flex-start' }}>
+                          <div>
+                            <p className="submission-list-item-title">Q{idx + 1}. {q.prompt}</p>
+                          </div>
+                          <span className="status-pill status-pill--muted">
+                            {q.marks} Mark{q.marks !== 1 ? 's' : ''}
+                          </span>
+                        </div>
+                        <div style={{ marginTop: '1rem', padding: '1rem', background: 'var(--color-bg)', borderRadius: '1rem', border: '1px solid var(--color-border)' }}>
+                          <p className="status-label" style={{ marginBottom: '0.75rem' }}>Student's Answer</p>
+                          {selectedSubmission.answers?.[q.id] ? (
+                            q.type === 'long_answer'
+                              ? <div className="essay-content" style={{ color: 'var(--color-text)', fontSize: '0.95rem', lineHeight: '1.7' }} dangerouslySetInnerHTML={{ __html: sanitizeHtml(selectedSubmission.answers[q.id]) }} />
+                              : <p style={{ color: 'var(--color-text)', fontSize: '0.95rem', lineHeight: '1.7' }}>{selectedSubmission.answers[q.id]}</p>
+                          ) : (
+                            <p className="panel-subtitle">No answer provided.</p>
+                          )}
+                        </div>
+                      </div>
+                    ))
+                  )}
+
+                  <div className="panel-card panel-card--accent">
+                    <form onSubmit={handleMarkSubmission} className="form-stack">
+                      <div className="form-row form-row--2">
+                        <div className="form-group">
+                          <label className="form-label">Marks (Max {totalPossibleMarks})</label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={totalPossibleMarks}
+                            required
+                            value={marks}
+                            onChange={(e) => setMarks(parseInt(e.target.value) || 0)}
+                            className="form-input"
+                          />
+                        </div>
+                        <div className="form-group">
+                          <label className="form-label" htmlFor="note">Teacher Note (Optional)</label>
+                          <textarea
+                            id="note"
+                            className="form-input"
+                            rows={2}
+                            placeholder="Add feedback for the student..."
+                            value={teacherNote}
+                            onChange={(e) => setTeacherNote(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="panel-actions" style={{ justifyContent: 'flex-end' }}>
+                        <button
+                          type="submit"
+                          disabled={isSaving || !selectedSubmission.isFinal}
+                          className="button button--highlight button--sm"
+                        >
+                          {isSaving ? 'Saving...' : 'Save Marks'}
+                        </button>
+                      </div>
+
+                      {!selectedSubmission.isFinal && (
+                        <p className="form-status form-status--error" style={{ marginTop: '0.75rem' }}>
+                          Warning: This exam is still in draft state. The student has not submitted it.
+                        </p>
+                      )}
+                    </form>
+                  </div>
+                </>
+              )}
             </div>
           )}
         </section>
