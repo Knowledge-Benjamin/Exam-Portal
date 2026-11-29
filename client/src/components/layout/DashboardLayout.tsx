@@ -62,9 +62,12 @@ export function DashboardLayout() {
     );
   }
 
-  const erpBaseUrl = typeof window !== 'undefined' && window.location.hostname === 'localhost'
-    ? 'http://localhost:5173'
-    : 'https://multitech.ac.ug';
+  const erpBaseUrl =
+    (import.meta as any).env?.VITE_ERP_URL ||
+    (typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+      ? 'http://localhost:5173'
+      : 'https://multitech-web-system.onrender.com');
 
   const userInitial = user?.fullName?.trim()?.charAt(0)?.toUpperCase() || 'A';
   const roleLabel = user?.role === 'admin' ? 'Administrator' : 'Lecturer';

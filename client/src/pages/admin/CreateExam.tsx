@@ -144,10 +144,13 @@ export function CreateExam() {
   };
 
   const isLockedFromSSO = Boolean(new URLSearchParams(location.search).get('erpCourseCode'));
-  const webSystemUrl =
-    typeof window !== 'undefined' && window.location.hostname === 'localhost'
-      ? 'http://localhost:5173/lecturer/courses'
-      : 'https://multitech.ac.ug/lecturer/courses';
+  const erpBaseUrl =
+    (import.meta as any).env?.VITE_ERP_URL ||
+    (typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+      ? 'http://localhost:5173'
+      : 'https://multitech-web-system.onrender.com');
+  const webSystemUrl = `${erpBaseUrl}/lecturer/courses`;
 
   return (
     <div className="create-exam-shell">
