@@ -5,6 +5,7 @@ import type { CreateExamForm } from '../../types';
 import { toDatetimeLocal } from '../../utils/formatters';
 import { SebSettingsConfig } from '../../components/admin/SebSettingsConfig';
 import { ExamStepper } from '../../components/admin/ExamStepper';
+import { ERP_URL } from '../../config/env';
 import {
   IconAcademic,
   IconAlert,
@@ -144,13 +145,8 @@ export function CreateExam() {
   };
 
   const isLockedFromSSO = Boolean(new URLSearchParams(location.search).get('erpCourseCode'));
-  const erpBaseUrl =
-    (import.meta as any).env?.VITE_ERP_URL ||
-    (typeof window !== 'undefined' &&
-    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-      ? 'http://localhost:5173'
-      : 'https://multitech-web-system.onrender.com');
-  const webSystemUrl = `${erpBaseUrl}/lecturer/courses`;
+  const erpBaseUrl = ERP_URL;
+  const webSystemUrl = erpBaseUrl ? `${erpBaseUrl}/lecturer/courses` : '';
 
   return (
     <div className="create-exam-shell">
@@ -278,6 +274,7 @@ export function CreateExam() {
                   </div>
                   <div className="verified-course-name">{matchedCourse.name}</div>
                 </div>
+                {webSystemUrl && (
                 <a
                   href={webSystemUrl}
                   target="_blank"
@@ -287,6 +284,7 @@ export function CreateExam() {
                   <span>Open in ERP</span>
                   <IconExternal size={13} />
                 </a>
+                )}
               </div>
             )}
           </div>

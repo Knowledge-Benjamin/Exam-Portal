@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Outlet, Navigate, useLocation, Link } from 'react-router-dom';
 import { useAuthStore } from '../../store/authStore';
 import { IconExternal } from '../ui/Icons';
+import { ERP_URL } from '../../config/env';
 
 export function DashboardLayout() {
   const { user, isAuthenticated, isLoading, checkAuth, logout } = useAuthStore();
@@ -62,12 +63,7 @@ export function DashboardLayout() {
     );
   }
 
-  const erpBaseUrl =
-    (import.meta as any).env?.VITE_ERP_URL ||
-    (typeof window !== 'undefined' &&
-    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-      ? 'http://localhost:5173'
-      : 'https://multitech-web-system.onrender.com');
+  const erpBaseUrl = ERP_URL;
 
   const userInitial = user?.fullName?.trim()?.charAt(0)?.toUpperCase() || 'A';
   const roleLabel = user?.role === 'admin' ? 'Administrator' : 'Lecturer';
@@ -182,7 +178,8 @@ export function DashboardLayout() {
               <div className="sidebar-nav-heading">SYSTEMS</div>
             )}
 
-            {/* Multitech ERP Quick Return Link */}
+            {/* Multitech ERP Quick Return Link — only shown when VITE_ERP_URL is configured */}
+            {erpBaseUrl && (
             <a
               href={`${erpBaseUrl}/lecturer/courses`}
               target="_blank"
@@ -202,6 +199,7 @@ export function DashboardLayout() {
                 </div>
               )}
             </a>
+            )}
           </nav>
 
           {/* User Profile Footer */}
@@ -265,6 +263,7 @@ export function DashboardLayout() {
           </div>
 
           <div className="topbar-actions">
+            {erpBaseUrl && (
             <a
               href={`${erpBaseUrl}/lecturer/courses`}
               target="_blank"
@@ -275,6 +274,7 @@ export function DashboardLayout() {
               <span>Multitech ERP</span>
               <IconExternal size={13} />
             </a>
+            )}
           </div>
         </header>
 
