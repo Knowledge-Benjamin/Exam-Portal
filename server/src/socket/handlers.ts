@@ -1,5 +1,5 @@
 import { Server, Socket } from 'socket.io';
-import { desc, eq } from 'drizzle-orm';
+import { asc, desc, eq } from 'drizzle-orm';
 import { db } from '../db/db';
 import { examRoomEvents, users } from '../db/schema';
 import { verifyAccessToken, verifyExamToken } from '../utils/token';
@@ -183,6 +183,45 @@ async function loadPersistedRoomLogs(examId: string) {
   return logs;
 }
 
+async function loadPersistedRoomPresence(examId: string) {
+  const rows = await db
+    .select({
+      submissionId: examRoomEvents.submissionId,
+      studentName: examRoomEvents.studentName,
+      studentRegNumber: examRoomEvents.studentRegNumber,
+      timestamp: examRoomEvents.timestamp,
+    })
+    .from(examRoomEvents)
+    .where(eq(examRoomEvents.examId, examId))
+    .orderBy(asc(examRoomEvents.timestamp));
+
+  const persistedPresence = new Map<string, StudentPresence>();
+  for (const row of rows) {
+    const presence = persistedPresence.get(row.submissionId);
+    if (presence) {
+      presence.studentName = row.studentName;
+      presence.studentRegNumber = row.studentRegNumber;
+      presence.lastSeenAt = row.timestamp;
+    } else {
+      persistedPresence.set(row.submissionId, {
+        submissionId: row.submissionId,
+        studentName: row.studentName,
+        studentRegNumber: row.studentRegNumber,
+        firstJoinedAt: row.timestamp,
+        lastSeenAt: row.timestamp,
+        sockets: new Set(),
+      });
+    }
+  }
+
+  const livePresence = getPresenceMap(examId);
+  for (const [submissionId, presence] of persistedPresence) {
+    if (!livePresence.has(submissionId)) {
+      livePresence.set(submissionId, presence);
+    }
+  }
+}
+
 export function registerSocketHandlers(io: Server): void {
   ioInstance = io;
   io.use(async (socket, next) => {
@@ -290,6 +329,11 @@ export function registerSocketHandlers(io: Server): void {
         await loadPersistedRoomLogs(s.examId);
       } catch (err) {
         console.error('[socket] failed to load persisted room logs:', err);
+      }
+      try {
+        await loadPersistedRoomPresence(s.examId);
+      } catch (err) {
+        console.error('[socket] failed to load persisted room presence:', err);
       }
       socket.emit('exam:room:logs', getRoomLogs(s.examId));
       emitRoomState(io, s.examId);
@@ -484,6 +528,8 @@ export function registerSocketHandlers(io: Server): void {
           console.warn('[socket] submission not found for presence tracking:', { submissionId: s.submissionId });
           return;
         }
+        if (!socket.connected) return;
+
         const now = new Date();
         const name = submission.studentName ?? 'Unknown Student';
         const reg = submission.studentRegNumber ?? 'Unknown ID';
@@ -510,7 +556,8 @@ export function registerSocketHandlers(io: Server): void {
         } else {
           const wasConnected = existing.sockets.size > 0;
           existing.sockets.add(socket.id);
-          if (wasConnected) {
+          existing.lastSeenAt = now;
+          if (!wasConnected) {
             pushRoomEvent(io, s.examId, {
               type: 'reconnected',
               submissionId: s.submissionId!,
@@ -519,6 +566,8 @@ export function registerSocketHandlers(io: Server): void {
               timestamp: now.toISOString(),
               message: `${name} reconnected to the exam room`,
             });
+          } else {
+            emitRoomState(io, s.examId);
           }
         }
       })

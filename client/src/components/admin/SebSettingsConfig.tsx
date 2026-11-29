@@ -243,6 +243,9 @@ export function SebSettingsConfig({
             <h4 className="seb-group-title">Permitted Applications</h4>
             <p className="seb-group-desc">
               Select local applications students may launch alongside Safe Exam Browser.
+              For apps under hidden AppData folders, enter the folder path directly; for example,
+              %APPDATA%\Vendor\App\ or %LOCALAPPDATA%\Vendor\App\. Windows file dialogs may hide
+              AppData, but SEB can use these environment-variable paths from the configuration.
             </p>
           </div>
           {permitted.length > 0 && (
@@ -299,7 +302,7 @@ export function SebSettingsConfig({
             />
             <input
               type="text"
-              placeholder="Install path (optional)"
+              placeholder="Folder path (e.g. %APPDATA%\\Vendor\\App\\)"
               value={customPath}
               onChange={(e) => setCustomPath(e.target.value)}
               disabled={disabled}
@@ -334,7 +337,7 @@ export function SebSettingsConfig({
                   type="text"
                   value={p.path ?? ''}
                   disabled={disabled}
-                  placeholder="Executable folder path..."
+                  placeholder="Folder containing executable (e.g. %APPDATA%\\Vendor\\App\\)"
                   onChange={(e) => updateProcessPath(p.executable, e.target.value)}
                   className="seb-active-path"
                 />
