@@ -171,7 +171,7 @@ export function ExamDetail() {
   const handleClose = async () => {
     if (!window.confirm('Are you sure you want to close this exam?')) return;
     try {
-      const { data } = await api.patch(`/exams/${id}/close`);
+      const { data } = await api.post(`/exams/${id}/close`);
       setExam(data.exam);
     } catch (err: any) {
       alert(err.error || 'Failed to close exam');
@@ -182,7 +182,7 @@ export function ExamDetail() {
     if (!window.confirm('Republish this exam?')) return;
     setIsRepublishing(true);
     try {
-      const { data } = await api.patch(`/exams/${id}/republish`);
+      const { data } = await api.post(`/exams/${id}/republish`);
       setExam(data.exam);
     } catch (err: any) {
       alert(err.error || 'Failed to republish exam');
