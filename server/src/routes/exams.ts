@@ -100,7 +100,7 @@ router.get(
   requireRole('teacher', 'admin'),
   async (_req: Request, res: Response) => {
     // 1. Resolve ERP base URL: explicit ERP_BASE_URL > origin of ERP_WEBHOOK_URL > production default
-    const erpBaseUrl =
+    let rawUrl =
       env.ERP_BASE_URL ||
       (env.ERP_WEBHOOK_URL
         ? (() => {
@@ -112,6 +112,23 @@ router.get(
           })()
         : '') ||
       'https://multitech-bussiness-school-server.onrender.com';
+
+    // Aggressively sanitize against common dashboard misconfigurations (e.g. pasting "KEY=VALUE")
+    let erpBaseUrl = rawUrl
+      .trim()
+      .replace(/^[A-Z0-9_]+=\s*/i, '')
+      .replace(/^["']|["']$/g, '')
+      .replace(/\/+$/, '');
+
+    if (erpBaseUrl && !/^https?:\/\//i.test(erpBaseUrl)) {
+      erpBaseUrl = `https://${erpBaseUrl}`;
+    }
+
+    try {
+      new URL(erpBaseUrl);
+    } catch {
+      erpBaseUrl = 'https://multitech-bussiness-school-server.onrender.com';
+    }
 
     // Try HTTP fetch from ERP API
     let httpErrorMsg = '';

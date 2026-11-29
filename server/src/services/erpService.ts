@@ -12,15 +12,25 @@ function signPayload(body: string): string {
   return crypto.createHmac('sha256', env.ERP_WEBHOOK_SECRET).update(body).digest('hex');
 }
 
+function getCleanWebhookBaseUrl(): string {
+  let url = (env.ERP_WEBHOOK_URL || '')
+    .trim()
+    .replace(/^[A-Z0-9_]+=\s*/i, '')
+    .replace(/^["']|["']$/g, '')
+    .replace(/\/+$/, '');
+  return url;
+}
+
 async function postToERP(path: string, payload: object): Promise<{ ok: boolean; data?: unknown; error?: string }> {
-  if (!env.ERP_WEBHOOK_URL) {
+  const webhookBase = getCleanWebhookBaseUrl();
+  if (!webhookBase) {
     console.warn('[erpService] ERP_WEBHOOK_URL not configured — skipping push');
     return { ok: false, error: 'ERP_WEBHOOK_URL not configured' };
   }
 
   const body = JSON.stringify(payload);
   const signature = signPayload(body);
-  const url = `${env.ERP_WEBHOOK_URL}${path}`;
+  const url = `${webhookBase}${path}`;
 
   try {
     const res = await fetch(url, {
@@ -53,13 +63,14 @@ async function postToERP(path: string, payload: object): Promise<{ ok: boolean; 
  * Returns the student's registration number if valid.
  */
 export async function verifyStudentPin(pin: string): Promise<{ studentRegNumber: string; studentName: string }> {
-  if (!env.ERP_WEBHOOK_URL) {
+  const webhookBase = getCleanWebhookBaseUrl();
+  if (!webhookBase) {
     throw new AppError(503, 'ERP integration is not configured on this server.');
   }
 
   const body = JSON.stringify({ pin });
   const signature = signPayload(body);
-  const url = `${env.ERP_WEBHOOK_URL}/verify-pin`;
+  const url = `${webhookBase}/verify-pin`;
 
   const res = await fetch(url, {
     method: 'POST',

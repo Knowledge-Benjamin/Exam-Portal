@@ -1,8 +1,19 @@
 import * as dotenv from 'dotenv';
 dotenv.config();
 
+function clean(val: string | undefined): string {
+  if (!val) return '';
+  let cleaned = val.trim();
+  // Strip accidental "VARIABLE_NAME=" prefix from pasting full lines into hosting dashboards
+  cleaned = cleaned.replace(/^[A-Z0-9_]+=\s*/i, '');
+  // Strip surrounding quotes
+  cleaned = cleaned.replace(/^["']|["']$/g, '').trim();
+  return cleaned;
+}
+
 function required(key: string, fallback?: string): string {
-  const val = process.env[key];
+  const raw = process.env[key];
+  const val = clean(raw);
   if (!val) {
     if (fallback !== undefined) {
       console.warn(`[env] Notice: "${key}" is not set in environment or .env. Using fallback.`);
@@ -15,7 +26,10 @@ function required(key: string, fallback?: string): string {
 }
 
 function optional(key: string, fallback: string): string {
-  return process.env[key] ?? fallback;
+  const raw = process.env[key];
+  if (!raw) return fallback;
+  const cleaned = clean(raw);
+  return cleaned || fallback;
 }
 
 export const env = {
