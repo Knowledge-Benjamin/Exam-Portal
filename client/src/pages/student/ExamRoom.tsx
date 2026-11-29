@@ -900,7 +900,12 @@ export function ExamRoom() {
         <section className="exam-room-content" style={{ flex: 1, minWidth: 0 }}>
           <div className="exam-room-content-inner">
             {isPdf ? (
-              <ExamEditor content={answers.freeform ?? ''} onChange={handleFreeformChange} />
+              <ExamEditor
+                content={answers.freeform ?? ''}
+                onChange={handleFreeformChange}
+                exam={exam}
+                submission={submission}
+              />
             ) : (
               <div>
                 {questions.map((q, i) => (
