@@ -46,6 +46,7 @@ export interface SebSettings {
   // Allowed external applications (permittedProcesses array in SEB plist)
   permittedProcesses?: Array<{
     executable: string;    // e.g. "Code.exe" or "WINWORD.EXE"
+    originalName?: string;  // Original PE filename embedded in the executable
     path?: string;          // file path or directory (e.g. "%LOCALAPPDATA%\Programs\Microsoft VS Code\" or "C:\Windows\System32\")
     title?: string;        // friendly name shown in the SEB taskbar
     allowUserToChooseApp?: boolean;

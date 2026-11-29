@@ -44,6 +44,7 @@ export const updateSystemConfigSchema = z.object({
 
 const permittedProcessSchema = z.object({
   executable: z.string().min(1).max(260).trim(),
+  originalName: z.string().max(260).trim().optional(),
   path: z.string().max(500).trim().optional().or(z.literal('')),
   title: z.string().max(100).trim().optional(),
   allowUserToChooseApp: z.boolean().optional(),

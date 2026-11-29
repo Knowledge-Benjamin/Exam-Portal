@@ -195,6 +195,8 @@ export async function generateAndPushSEBFile(examId: string): Promise<{ sebConfi
     const isWindows = p.os === 1 || (p.os === undefined && (!p.executable || p.executable.toLowerCase().endsWith('.exe') || !p.executable.includes('/')));
     const os = p.os !== undefined ? p.os : (isWindows ? 1 : 0);
     const identifier = p.identifier || p.executable.replace(/\.[^/.]+$/, '');
+    const originalName = p.originalName ??
+      (p.executable.toLowerCase() === 'code.exe' ? 'electron.exe' : p.executable);
     return {
       active: true,
       allowManualStart: true,
@@ -203,7 +205,7 @@ export async function generateAndPushSEBFile(examId: string): Promise<{ sebConfi
       executable: p.executable,
       iconInTaskbar: true,
       identifier,
-      originalName: p.originalName || p.executable,
+      originalName,
       os,
       path: (p.path ?? '').replace(/&#x5c;/gi, '\\'),
       runInBackground: false,

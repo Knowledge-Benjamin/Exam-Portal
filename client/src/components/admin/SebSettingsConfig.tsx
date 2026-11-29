@@ -41,6 +41,7 @@ function renderPresetIcon(iconKey: AppIconKey) {
 export const APP_PRESETS: Array<{
   title: string;
   executable: string;
+  originalName?: string;
   path: string;
   category: string;
   iconKey: AppIconKey;
@@ -48,6 +49,7 @@ export const APP_PRESETS: Array<{
   {
     title: 'VS Code',
     executable: 'Code.exe',
+    originalName: 'electron.exe',
     path: '%LOCALAPPDATA%\\Programs\\Microsoft VS Code\\',
     category: 'Development',
     iconKey: 'code',
@@ -139,6 +141,7 @@ export function SebSettingsConfig({
         ...permitted,
         {
           executable: preset.executable,
+          originalName: preset.originalName,
           path: preset.path,
           title: preset.title,
           allowUserToChooseApp: true,

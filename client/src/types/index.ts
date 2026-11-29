@@ -19,6 +19,7 @@ export interface User {
 
 export interface PermittedProcess {
   executable: string;
+  originalName?: string;
   path?: string;
   title?: string;
   allowUserToChooseApp?: boolean;
