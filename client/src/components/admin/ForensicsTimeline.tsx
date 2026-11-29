@@ -90,12 +90,12 @@ export function ForensicsTimeline({
   timeline.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
 
   // Metrics computation
-  const spikeCount = timeline.filter((e) => e.type === 'abnormal_paste' || e.severity === 'critical').length;
+  const spikeCount = timeline.filter((e) => e.type === 'abnormal_paste').length;
   const appSwitchCount = timeline.filter((e) => e.type === 'app_switch' || e.type === 'window_blur').length;
   const totalWords = Object.values(answers || {}).reduce((acc, curr) => acc + countWords(curr), 0);
 
   const filteredTimeline = timeline.filter((e) => {
-    if (filter === 'spikes') return e.type === 'abnormal_paste' || e.severity === 'critical';
+    if (filter === 'spikes') return e.type === 'abnormal_paste';
     if (filter === 'apps') return e.type === 'app_switch' || e.type === 'window_blur';
     return true;
   });
@@ -191,10 +191,14 @@ export function ForensicsTimeline({
           </p>
         ) : (
           filteredTimeline.map((item, idx) => {
-            const isSpike = item.type === 'abnormal_paste' || item.severity === 'critical';
+            const isSpike = item.type === 'abnormal_paste';
+            const isPolicyViolation = item.type === 'policy_violation';
+            const isClipboard = item.type === 'clipboard_copy' ||
+              item.type === 'clipboard_cut' ||
+              item.type === 'clipboard_paste';
             const isAppSwitch = item.type === 'app_switch' || item.type === 'window_blur';
             const isSubmit = item.type === 'submission_completed';
-            const isFile = item.type === 'file_attach';
+            const isFile = item.type === 'file_attach' || item.type === 'file_upload_started';
             const isWhisper = item.type === 'proctor_whisper_received';
 
             const timeStr = new Date(item.timestamp).toLocaleTimeString([], {
@@ -207,12 +211,12 @@ export function ForensicsTimeline({
               <div
                 key={item.id || idx}
                 className={`forensics-timeline-item ${isSpike ? 'is-spike' : ''} ${
-                  isAppSwitch ? 'is-app' : ''
+                  isAppSwitch || isClipboard || isPolicyViolation ? 'is-app' : ''
                 } ${isSubmit ? 'is-submit' : ''}`}
               >
                 <div className="forensics-timeline-line" />
                 <div className="forensics-timeline-dot">
-                  {isSpike ? (
+                  {isSpike || isPolicyViolation ? (
                     <IconAlert size={12} />
                   ) : isSubmit ? (
                     <IconCheck size={12} />
@@ -230,7 +234,7 @@ export function ForensicsTimeline({
                     <span className="forensics-time-badge">{timeStr}</span>
                     <span
                       className={`forensics-type-pill ${
-                        isSpike
+                        isSpike || isPolicyViolation
                           ? 'pill-danger'
                           : isSubmit
                           ? 'pill-success'
@@ -240,13 +244,17 @@ export function ForensicsTimeline({
                       }`}
                     >
                       {isSpike
-                        ? '⚠️ Abnormal Spike'
+                        ? '⚠️ Abnormal Word-Count Spike'
+                        : isPolicyViolation
+                        ? 'Security Policy'
                         : isAppSwitch
                         ? 'App Switch'
+                        : isClipboard
+                        ? 'Clipboard Activity'
                         : isSubmit
                         ? 'Submission'
                         : isFile
-                        ? 'File Upload'
+                        ? item.type === 'file_upload_started' ? 'Upload Started' : 'File Upload'
                         : isWhisper
                         ? 'Proctor Whisper'
                         : 'Writing Progress'}

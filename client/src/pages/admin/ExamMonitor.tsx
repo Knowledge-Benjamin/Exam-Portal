@@ -391,7 +391,7 @@ export function ExamMonitor() {
           <div className="card-header">
             <div>
               <h2 className="card-title">Activity Audit</h2>
-              <p className="panel-subtitle">Session joins, leaves, broadcasts &amp; whispers</p>
+              <p className="panel-subtitle">Session, application, clipboard, upload &amp; writing activity</p>
             </div>
             <span className="dash-assessment-pill">{events.length} events</span>
           </div>

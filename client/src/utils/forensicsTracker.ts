@@ -13,6 +13,11 @@ export interface ForensicEvent {
     | 'app_switch'
     | 'window_blur'
     | 'file_attach'
+    | 'file_upload_started'
+    | 'clipboard_copy'
+    | 'clipboard_cut'
+    | 'clipboard_paste'
+    | 'policy_violation'
     | 'proctor_whisper_received'
     | 'proctor_broadcast_received'
     | 'submission_completed';
@@ -208,9 +213,9 @@ export class ForensicsTracker {
   public logAppSwitch(appName: string, isPermitted: boolean): ForensicEvent {
     return this.recordEvent(
       isPermitted ? 'app_switch' : 'window_blur',
-      isPermitted ? `Switched to Permitted App (${appName})` : 'Window Focus Lost',
+      isPermitted ? `Exam window hidden — permitted app may be open (${appName})` : 'Window Focus Lost',
       isPermitted
-        ? `Examinee transitioned focus to permitted application: ${appName}.`
+        ? `The exam window became hidden. Configured permitted application(s): ${appName}. The browser cannot identify which application received focus.`
         : `Exam window lost focus (outside permitted boundaries).`,
       isPermitted ? 'info' : 'warning',
       { appName },
@@ -220,10 +225,20 @@ export class ForensicsTracker {
   public logAppReturn(durationSeconds: number, appName: string): ForensicEvent {
     return this.recordEvent(
       'app_switch',
-      `Returned from ${appName}`,
-      `Resumed exam window focus after ${durationSeconds}s.`,
+      `Exam window restored — permitted app may have closed (${appName})`,
+      `The exam window regained focus after ${durationSeconds}s. The browser cannot identify which application was previously active.`,
       'normal',
       { appName, durationSeconds },
+    );
+  }
+
+  public logFileUploadStarted(fileName: string, fileSize?: number): ForensicEvent {
+    return this.recordEvent(
+      'file_upload_started',
+      'External solution file upload started',
+      `Examinee started uploading ${fileName}.`,
+      'info',
+      { fileName, fileSize },
     );
   }
 

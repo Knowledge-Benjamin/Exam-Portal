@@ -9,7 +9,7 @@ import { QuestionAnswer } from '../../components/editor/QuestionAnswer';
 import { formatCountdown } from '../../utils/formatters';
 import { IconAlert, IconCheck, IconCode, IconLock, IconUpload, IconX } from '../../components/ui/Icons';
 import { ProctorRibbon, ProctorRibbonBadge } from '../../components/exam/ProctorRibbon';
-import { ForensicsTracker, mergeRecoveredAnswers, countWords } from '../../utils/forensicsTracker';
+import { ForensicsTracker, mergeRecoveredAnswers, countWords, type ForensicEvent } from '../../utils/forensicsTracker';
 
 type Answers = Record<string, string>;
 
@@ -102,23 +102,6 @@ export function ExamRoom() {
   );
   const allowExternalApps = Boolean(hasPermittedApps || exam?.allowFileUpload);
 
-  const { tabSwitchCount } = useAntiCheat(examActive, {
-    allowExternalApps,
-    onViolation: (type) => {
-      const msgs: Record<string, string> = {
-        tab_switch: 'Tab switch detected and recorded.',
-        window_blur: 'Please stay in the exam window.',
-        copy: 'Copying is disabled.',
-        paste: 'Pasting is disabled.',
-        devtools: 'Developer tools are disabled.',
-        print: 'Printing is disabled.',
-        fullscreen_exit: 'Please remain in fullscreen mode.',
-      };
-      setViolationMsg(msgs[type] ?? 'Prohibited action detected.');
-      setTimeout(() => setViolationMsg(''), 4000);
-    },
-  });
-
   const trackerRef = useRef<ForensicsTracker | null>(null);
   if (!trackerRef.current && id) {
     trackerRef.current = new ForensicsTracker(id, 'session');
@@ -136,6 +119,7 @@ export function ExamRoom() {
   }, [id]);
 
   const {
+    socket,
     isConnected,
     remainingSeconds,
     lastSaved,
@@ -147,6 +131,51 @@ export function ExamRoom() {
   } = useSocket(id!, answers, examToken, {
     getForensics: () => trackerRef.current?.getEvents() || [],
     onRestored: handleRestored,
+  });
+
+  const logForensicEvent = useCallback((event: ForensicEvent | null | undefined) => {
+    if (event) socket?.emit('exam:forensics:event', event);
+  }, [socket]);
+
+  const handleClipboardActivity = useCallback((type: 'copy' | 'cut' | 'paste') => {
+    const labels = {
+      copy: ['clipboard_copy', 'Clipboard copy detected', 'Examinee copied text during the exam.'],
+      cut: ['clipboard_cut', 'Clipboard cut detected', 'Examinee cut text during the exam.'],
+      paste: ['clipboard_paste', 'Clipboard paste detected', 'Examinee pasted text during the exam.'],
+    } as const;
+    const [eventType, title, description] = labels[type];
+    logForensicEvent(trackerRef.current?.recordEvent(eventType, title, description, 'info'));
+  }, [logForensicEvent]);
+
+  const handleAntiCheatViolation = useCallback((type: string) => {
+    const messages: Record<string, string> = {
+      tab_switch: 'Tab switch detected and recorded.',
+      window_blur: 'Please stay in the exam window.',
+      copy: 'Copying is disabled.',
+      cut: 'Cutting is disabled.',
+      paste: 'Pasting is disabled.',
+      devtools: 'Developer tools are disabled.',
+      print: 'Printing is disabled.',
+      fullscreen_exit: 'Please remain in fullscreen mode.',
+    };
+    const message = messages[type] ?? 'Prohibited action detected.';
+    setViolationMsg(message);
+    setTimeout(() => setViolationMsg(''), 4000);
+
+    if (type !== 'copy' && type !== 'cut' && type !== 'paste') {
+      logForensicEvent(trackerRef.current?.recordEvent(
+        'policy_violation',
+        message,
+        `Exam security policy event detected: ${type}.`,
+        type === 'devtools' || type === 'print' ? 'critical' : 'warning',
+      ));
+    }
+  }, [logForensicEvent]);
+
+  const { tabSwitchCount } = useAntiCheat(examActive, {
+    allowExternalApps,
+    onViolation: handleAntiCheatViolation,
+    onClipboardActivity: handleClipboardActivity,
   });
 
   const answersRef = useRef<Answers>({});
@@ -298,8 +327,8 @@ export function ExamRoom() {
 
     const qIdx = questions.findIndex((q) => q.id === questionId);
     const label = qIdx >= 0 ? `Question ${qIdx + 1}` : 'Question';
-    trackerRef.current?.analyzeTextChange(questionId, val, label);
-  }, [id, questions]);
+    logForensicEvent(trackerRef.current?.analyzeTextChange(questionId, val, label));
+  }, [id, questions, logForensicEvent]);
 
   const handleFreeformChange = useCallback((html: string) => {
     setAnswers((prev) => {
@@ -310,8 +339,8 @@ export function ExamRoom() {
       return next;
     });
 
-    trackerRef.current?.analyzeTextChange('freeform', html, 'Essay Answer');
-  }, [id]);
+    logForensicEvent(trackerRef.current?.analyzeTextChange('freeform', html, 'Essay Answer'));
+  }, [id, logForensicEvent]);
 
   const handleFinalSubmit = async () => {
     if (exam?.allowFileUpload && fileUploadError && !submission?.submissionFileName) {
@@ -326,7 +355,10 @@ export function ExamRoom() {
     setIsSubmitting(true);
     try {
       const totalWords = Object.values(answers).reduce((acc, curr) => acc + countWords(curr), 0);
-      trackerRef.current?.logSubmissionConfirmed(totalWords, submission?.submissionFileName || undefined);
+      logForensicEvent(trackerRef.current?.logSubmissionConfirmed(
+        totalWords,
+        submission?.submissionFileName || undefined,
+      ));
       const currentForensics = trackerRef.current?.getEvents() || [];
 
       await axios.post(
@@ -393,6 +425,8 @@ export function ExamRoom() {
     const formData = new FormData();
     formData.append('file', selectedFile);
 
+    logForensicEvent(trackerRef.current?.logFileUploadStarted(selectedFile.name, selectedFile.size));
+
     try {
       const response = await axios.post('/seb/submission/upload', formData, {
         headers: { 'Content-Type': 'multipart/form-data', ...authHeaders },
@@ -409,7 +443,7 @@ export function ExamRoom() {
       } : null);
 
       // Log file attachment in forensics
-      trackerRef.current?.logFileAttach(uploadedName, selectedFile.size);
+      logForensicEvent(trackerRef.current?.logFileAttach(uploadedName, selectedFile.size));
 
       setSelectedFile(null);
     } catch (err: any) {
@@ -425,19 +459,23 @@ export function ExamRoom() {
     const handleVisibilityChange = () => {
       if (!examActive) return;
 
-      const firstApp = exam?.sebSettings?.permittedProcesses?.[0]?.title ||
-        exam?.sebSettings?.permittedProcesses?.[0]?.executable ||
-        'Permitted Application';
+      const permittedApps = exam?.sebSettings?.permittedProcesses || [];
+      const permittedAppNames = permittedApps
+        .map((process) => process.title || process.executable)
+        .filter(Boolean);
+      const appLabel = permittedAppNames.length > 0
+        ? permittedAppNames.join(', ')
+        : 'permitted application';
 
       if (document.hidden) {
         blurStartTimeRef.current = Date.now();
-        trackerRef.current?.logAppSwitch(firstApp, allowExternalApps);
+        logForensicEvent(trackerRef.current?.logAppSwitch(appLabel, hasPermittedApps));
       } else {
         if (blurStartTimeRef.current) {
           const duration = Math.round((Date.now() - blurStartTimeRef.current) / 1000);
           blurStartTimeRef.current = null;
-          if (allowExternalApps && duration >= 2) {
-            trackerRef.current?.logAppReturn(duration, firstApp);
+          if (hasPermittedApps && duration >= 2) {
+            logForensicEvent(trackerRef.current?.logAppReturn(duration, appLabel));
           }
         }
       }
@@ -445,7 +483,7 @@ export function ExamRoom() {
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [examActive, allowExternalApps, exam]);
+  }, [examActive, allowExternalApps, exam, hasPermittedApps, logForensicEvent]);
 
   // Log proctor broadcasts and whispers in student forensics stream
   const lastLoggedNoticeRef = useRef<string | null>(null);
@@ -453,12 +491,12 @@ export function ExamRoom() {
     if (activeNotice && activeNotice.id !== lastLoggedNoticeRef.current) {
       lastLoggedNoticeRef.current = activeNotice.id;
       if (activeNotice.type === 'whisper') {
-        trackerRef.current?.logWhisperReceived(activeNotice.senderName, activeNotice.message);
+        logForensicEvent(trackerRef.current?.logWhisperReceived(activeNotice.senderName, activeNotice.message));
       } else {
-        trackerRef.current?.logBroadcastReceived(activeNotice.senderName, activeNotice.message);
+        logForensicEvent(trackerRef.current?.logBroadcastReceived(activeNotice.senderName, activeNotice.message));
       }
     }
-  }, [activeNotice]);
+  }, [activeNotice, logForensicEvent]);
 
   // BeforeUnload guard to protect active examinees from accidental close/reload
   useEffect(() => {

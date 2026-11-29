@@ -3,7 +3,7 @@ import { asc, desc, eq } from 'drizzle-orm';
 import { db } from '../db/db';
 import { examRoomEvents, users } from '../db/schema';
 import { verifyAccessToken, verifyExamToken } from '../utils/token';
-import { saveAnswers, forceSubmitAll, getSubmissionById } from '../services/submissionService';
+import { saveAnswers, saveForensicEvents, forceSubmitAll, getSubmissionById } from '../services/submissionService';
 import { assertExamOwner, getExamById } from '../services/examService';
 
 interface AuthenticatedSocket extends Socket {
@@ -29,7 +29,7 @@ interface StudentPresence {
 }
 
 interface RoomEvent {
-  type: 'joined' | 'left' | 'reconnected' | 'broadcast' | 'whisper';
+  type: 'joined' | 'left' | 'reconnected' | 'broadcast' | 'whisper' | 'activity';
   submissionId: string;
   studentName: string;
   studentRegNumber: string;
@@ -500,6 +500,78 @@ export function registerSocketHandlers(io: Server): void {
     // Join dedicated private channel for personal proctor whispers
     const privateStudentRoom = `exam:${s.examId}:student:${s.submissionId}`;
     socket.join(privateStudentRoom);
+
+    socket.on('exam:forensics:event', async (payload: unknown) => {
+      if (!payload || typeof payload !== 'object') return;
+      const event = payload as Record<string, unknown>;
+      const allowedTypes = new Set([
+        'keystroke_milestone',
+        'abnormal_paste',
+        'app_switch',
+        'window_blur',
+        'file_attach',
+        'file_upload_started',
+        'clipboard_copy',
+        'clipboard_cut',
+        'clipboard_paste',
+        'policy_violation',
+        'proctor_whisper_received',
+        'proctor_broadcast_received',
+        'submission_completed',
+      ]);
+      if (
+        typeof event.id !== 'string' || event.id.length > 120 ||
+        typeof event.type !== 'string' || !allowedTypes.has(event.type) ||
+        typeof event.title !== 'string' || !event.title.trim() ||
+        typeof event.description !== 'string' ||
+        typeof event.severity !== 'string' ||
+        !['normal', 'info', 'warning', 'critical'].includes(event.severity)
+      ) {
+        return;
+      }
+
+      try {
+        const submission = await getSubmissionById(s.submissionId!);
+        if (
+          !submission ||
+          submission.examId !== s.examId ||
+          (submission.isFinal && event.type !== 'submission_completed')
+        ) return;
+        const existingTimeline = Array.isArray(submission.forensicsTimeline)
+          ? submission.forensicsTimeline
+          : [];
+        if (existingTimeline.some((item: any) => item?.id === event.id)) return;
+
+        const timestamp = new Date().toISOString();
+        const forensicEvent = {
+          id: event.id,
+          type: event.type,
+          timestamp,
+          title: event.title.trim().slice(0, 160),
+          description: event.description.trim().slice(0, 500),
+          severity: event.severity,
+          metadata: event.metadata && typeof event.metadata === 'object' && !Array.isArray(event.metadata)
+            ? event.metadata
+            : undefined,
+        };
+        await saveForensicEvents(s.submissionId!, [forensicEvent]);
+
+        pushRoomEvent(io, s.examId, {
+          type: 'activity',
+          submissionId: s.submissionId!,
+          studentName: submission.studentName,
+          studentRegNumber: submission.studentRegNumber,
+          timestamp,
+          message: `${forensicEvent.title}: ${forensicEvent.description}`,
+        });
+      } catch (err) {
+        console.error('[socket] failed to relay forensic activity:', {
+          examId: s.examId,
+          submissionId: s.submissionId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    });
 
     // Reject any unauthorized attempt by a student to broadcast or whisper
     socket.on('proctor:broadcast', () => {

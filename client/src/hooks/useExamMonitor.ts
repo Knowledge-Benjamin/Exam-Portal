@@ -15,7 +15,7 @@ export interface Participant {
 }
 
 export interface RoomEvent {
-  type: 'joined' | 'left' | 'reconnected' | 'broadcast' | 'whisper';
+  type: 'joined' | 'left' | 'reconnected' | 'broadcast' | 'whisper' | 'activity';
   submissionId: string;
   studentName: string;
   studentRegNumber: string;

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 
 interface AntiCheatOptions {
   onViolation?: (type: string) => void;
+  onClipboardActivity?: (type: 'copy' | 'cut' | 'paste') => void;
   allowExternalApps?: boolean;
 }
 
@@ -19,7 +20,7 @@ interface AntiCheatOptions {
  *  - visibilitychange is debounced 200ms to ignore brief browser transitions
  *    (e.g. entering fullscreen, PDF load, file download dialog).
  */
-export function useAntiCheat(active: boolean, { onViolation, allowExternalApps }: AntiCheatOptions = {}) {
+export function useAntiCheat(active: boolean, { onViolation, onClipboardActivity, allowExternalApps }: AntiCheatOptions = {}) {
   const [tabSwitchCount, setTabSwitchCount] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const fullscreenRequested = useRef(false);
@@ -83,7 +84,9 @@ export function useAntiCheat(active: boolean, { onViolation, allowExternalApps }
       // Outside editable areas: Block Copy / Cut of exam questions
       if (ctrl && (e.key === 'c' || e.key === 'x')) {
         e.preventDefault();
-        report('copy');
+        const activity = e.key === 'x' ? 'cut' : 'copy';
+        report(activity);
+        onClipboardActivity?.(activity);
         return;
       }
       // Paste outside editable areas
@@ -91,6 +94,7 @@ export function useAntiCheat(active: boolean, { onViolation, allowExternalApps }
         if (!allowExternalApps) {
           e.preventDefault();
           report('paste');
+          onClipboardActivity?.('paste');
         }
         return;
       }
@@ -104,28 +108,37 @@ export function useAntiCheat(active: boolean, { onViolation, allowExternalApps }
 
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [active, allowExternalApps, report]);
+  }, [active, allowExternalApps, onClipboardActivity, report]);
 
   // ─── Clipboard Blocking ───────────────────────────────────────────────────
   useEffect(() => {
     if (!active) return;
 
     const blockCopy = (e: ClipboardEvent) => {
-      if (isEditableElement(e.target)) return; // Allow student to copy their own typed answer text
-      e.preventDefault();
-      report('copy');
+      const inAnswer = isEditableElement(e.target);
+      if (!inAnswer) {
+        e.preventDefault();
+        report('copy');
+      }
+      onClipboardActivity?.('copy');
     };
 
     const blockCut = (e: ClipboardEvent) => {
-      if (isEditableElement(e.target)) return; // Allow student to cut text within their own answers
-      e.preventDefault();
-      report('copy');
+      const inAnswer = isEditableElement(e.target);
+      if (!inAnswer) {
+        e.preventDefault();
+        report('cut');
+      }
+      onClipboardActivity?.('cut');
     };
 
     const blockPaste = (e: ClipboardEvent) => {
-      if (allowExternalApps || isEditableElement(e.target)) return; // Allow pasting into answers
-      e.preventDefault();
-      report('paste');
+      const allowed = allowExternalApps || isEditableElement(e.target);
+      if (!allowed) {
+        e.preventDefault();
+        report('paste');
+      }
+      onClipboardActivity?.('paste');
     };
 
     document.addEventListener('copy',  blockCopy,  true);
@@ -137,7 +150,7 @@ export function useAntiCheat(active: boolean, { onViolation, allowExternalApps }
       document.removeEventListener('cut',   blockCut,   true);
       document.removeEventListener('paste', blockPaste, true);
     };
-  }, [active, allowExternalApps, report]);
+  }, [active, allowExternalApps, onClipboardActivity, report]);
 
   // ─── Right-click / Drag Blocking ──────────────────────────────────────────
   useEffect(() => {
