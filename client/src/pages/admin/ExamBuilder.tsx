@@ -176,7 +176,19 @@ export function ExamBuilder() {
         }
       />
 
-      {exam.status === 'draft' && <ExamStepper currentStep={2} />}
+      {exam.status === 'draft' && <ExamStepper currentStep={2} examId={id} />}
+
+      {exam.status === 'draft' && (
+        <div style={{ display: 'flex', justifyContent: 'flex-start', marginBottom: '-0.25rem' }}>
+          <button
+            type="button"
+            className="button button--ghost button--sm"
+            onClick={() => navigate(`/dashboard/exams/${id}`)}
+          >
+            ← Edit Exam Setup
+          </button>
+        </div>
+      )}
 
       {isExamClosed && (
         <div className="dash-alert dash-alert-error">

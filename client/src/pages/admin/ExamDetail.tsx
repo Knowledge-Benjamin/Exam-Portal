@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { api } from '../../api';
 import type { ExamWithGateUrl, SebSettings } from '../../types';
-import { formatDate, formatDuration } from '../../utils/formatters';
+import { formatDate, formatDuration, toDatetimeLocal } from '../../utils/formatters';
 import { SebSettingsConfig } from '../../components/admin/SebSettingsConfig';
 import { ExamWorkspaceNav } from '../../components/admin/ExamWorkspaceNav';
 import { ExamStepper } from '../../components/admin/ExamStepper';
@@ -11,6 +11,7 @@ import {
   IconChevronDown,
   IconChevronUp,
   IconDownload,
+  IconEdit,
   IconLock,
   IconMonitor,
   IconRefresh,
@@ -31,6 +32,21 @@ export function ExamDetail() {
   const [sebSettingsInput, setSebSettingsInput] = useState<SebSettings>({});
   const [isSavingSebSettings, setIsSavingSebSettings] = useState(false);
   const [fileUploadInput, setFileUploadInput] = useState(false);
+
+  // Exam details inline edit state
+  const [editingDetails, setEditingDetails] = useState(false);
+  const [detailsForm, setDetailsForm] = useState({
+    title: '',
+    description: '',
+    startTime: '',
+    durationMinutes: 60,
+    windowBufferMinutes: 5,
+    assessmentType: 'final_exam' as 'final_exam' | 'coursework',
+    weightPercentage: 60,
+  });
+  const [isSavingDetails, setIsSavingDetails] = useState(false);
+  const [detailsSaveError, setDetailsSaveError] = useState('');
+
   const [stats, setStats] = useState<{
     totalJoined: number;
     totalSubmitted: number;
@@ -42,6 +58,21 @@ export function ExamDetail() {
     fetchExam();
     fetchStats();
   }, [id]);
+
+  // Populate details form whenever exam data loads/reloads
+  useEffect(() => {
+    if (exam) {
+      setDetailsForm({
+        title: exam.title,
+        description: exam.description || '',
+        startTime: toDatetimeLocal(exam.startTime),
+        durationMinutes: exam.durationMinutes,
+        windowBufferMinutes: exam.windowBufferMinutes ?? 5,
+        assessmentType: (exam.assessmentType as 'final_exam' | 'coursework') || 'final_exam',
+        weightPercentage: Number(exam.weightPercentage) || 60,
+      });
+    }
+  }, [exam]);
 
   const fetchExam = async () => {
     try {
@@ -62,6 +93,23 @@ export function ExamDetail() {
       setStats(statsRes.data);
     } catch (err: any) {
       console.error('Failed to load stats:', err);
+    }
+  };
+
+  const handleSaveDetails = async () => {
+    setIsSavingDetails(true);
+    setDetailsSaveError('');
+    try {
+      const res = await api.patch(`/exams/${id}`, {
+        ...detailsForm,
+        startTime: new Date(detailsForm.startTime).toISOString(),
+      });
+      setExam((prev) => (prev ? { ...prev, ...res.data.exam } : prev));
+      setEditingDetails(false);
+    } catch (err: any) {
+      setDetailsSaveError(err.error || 'Failed to save exam details');
+    } finally {
+      setIsSavingDetails(false);
     }
   };
 
@@ -265,7 +313,7 @@ export function ExamDetail() {
         actions={primaryAction}
       />
 
-      {exam.status === 'draft' && <ExamStepper currentStep={3} />}
+      {exam.status === 'draft' && <ExamStepper currentStep={3} examId={id} />}
 
       {exam.description && <p className="panel-subtitle" style={{ marginTop: '-0.5rem' }}>{exam.description}</p>}
 
@@ -392,38 +440,189 @@ export function ExamDetail() {
         </div>
       </div>
 
-      {/* Overview Stat Grid */}
-      <div className="dash-stats-grid">
-        <div className="dash-stat-tile">
-          <span className="dash-stat-label">Schedule</span>
-          <div className="detail-metric-text">{formatDate(exam.startTime)}</div>
-          <span className="dash-stat-hint">Duration: {formatDuration(exam.durationMinutes)}</span>
-        </div>
-
-        <div className="dash-stat-tile">
-          <span className="dash-stat-label">Format</span>
-          <div className="detail-metric-text">
-            {exam.questionSource === 'pdf' ? 'PDF Question Paper' : 'Question Builder'}
+      {/* Exam Details Card — always visible, editable for non-closed exams */}
+      <div className="card">
+        <div className="card-header">
+          <div>
+            <h3 className="card-title">Exam Details</h3>
           </div>
-          <span className="dash-stat-hint">
-            {exam.allowFileUpload ? 'File Uploads Enabled' : 'No File Attachments'}
-          </span>
-        </div>
-
-        <div className="dash-stat-tile">
-          <span className="dash-stat-label">Grading Weight</span>
-          <div className="dash-stat-number text-blue">
-            {exam.weightPercentage ?? (exam.assessmentType === 'coursework' ? 40 : 60)}%
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+            {/* Submissions stat inline in header */}
+            <span style={{ fontSize: '0.82rem', color: 'var(--color-text-muted)' }}>
+              <strong style={{ color: 'var(--color-text)' }}>{stats?.totalSubmitted ?? 0}</strong> submitted
+              &nbsp;·&nbsp;
+              <strong style={{ color: 'var(--color-text)' }}>{stats?.totalJoined ?? 0}</strong> joined
+            </span>
+            {!editingDetails && exam.status !== 'closed' && (
+              <button
+                type="button"
+                className="button button--secondary button--sm"
+                onClick={() => setEditingDetails(true)}
+              >
+                <IconEdit size={14} />
+                <span>Edit</span>
+              </button>
+            )}
           </div>
-          <span className="dash-stat-hint">
-            {exam.assessmentType === 'coursework' ? 'Coursework Score' : 'Final Exam Score'}
-          </span>
         </div>
 
-        <div className="dash-stat-tile">
-          <span className="dash-stat-label">Submissions</span>
-          <div className="dash-stat-number">{stats?.totalSubmitted ?? 0}</div>
-          <span className="dash-stat-hint">{stats?.totalJoined ?? 0} students joined</span>
+        <div className="card-body">
+          {editingDetails ? (
+            <div>
+              <div className="form-grid form-grid--2">
+                <div className="form-group" style={{ gridColumn: '1 / -1' }}>
+                  <label className="form-label">Title</label>
+                  <input
+                    className="form-input"
+                    type="text"
+                    value={detailsForm.title}
+                    onChange={(e) => setDetailsForm((p) => ({ ...p, title: e.target.value }))}
+                    placeholder="Exam title"
+                  />
+                </div>
+                <div className="form-group" style={{ gridColumn: '1 / -1' }}>
+                  <label className="form-label">Description <span className="form-label-hint">(optional)</span></label>
+                  <textarea
+                    className="form-input"
+                    rows={2}
+                    value={detailsForm.description}
+                    onChange={(e) => setDetailsForm((p) => ({ ...p, description: e.target.value }))}
+                    placeholder="Brief description shown to students"
+                    style={{ resize: 'vertical' }}
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Start Date & Time</label>
+                  <input
+                    className="form-input"
+                    type="datetime-local"
+                    value={detailsForm.startTime}
+                    onChange={(e) => setDetailsForm((p) => ({ ...p, startTime: e.target.value }))}
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Duration (minutes)</label>
+                  <input
+                    className="form-input"
+                    type="number"
+                    min={5}
+                    max={480}
+                    value={detailsForm.durationMinutes}
+                    onChange={(e) => setDetailsForm((p) => ({ ...p, durationMinutes: Number(e.target.value) }))}
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Late Join Buffer (minutes)</label>
+                  <input
+                    className="form-input"
+                    type="number"
+                    min={0}
+                    max={30}
+                    value={detailsForm.windowBufferMinutes}
+                    onChange={(e) => setDetailsForm((p) => ({ ...p, windowBufferMinutes: Number(e.target.value) }))}
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Assessment Type</label>
+                  <select
+                    className="form-input"
+                    value={detailsForm.assessmentType}
+                    onChange={(e) => setDetailsForm((p) => ({ ...p, assessmentType: e.target.value as 'final_exam' | 'coursework' }))}
+                  >
+                    <option value="final_exam">Final Exam</option>
+                    <option value="coursework">Coursework</option>
+                  </select>
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Grading Weight (%)</label>
+                  <input
+                    className="form-input"
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={detailsForm.weightPercentage}
+                    onChange={(e) => setDetailsForm((p) => ({ ...p, weightPercentage: Number(e.target.value) }))}
+                  />
+                </div>
+                {exam.erpCourseCode && (
+                  <div className="form-group">
+                    <label className="form-label">Course Code</label>
+                    <input
+                      className="form-input"
+                      type="text"
+                      value={exam.erpCourseCode}
+                      disabled
+                      style={{ opacity: 0.6 }}
+                    />
+                  </div>
+                )}
+              </div>
+              {detailsSaveError && (
+                <div className="dash-alert dash-alert-error" style={{ marginTop: '0.75rem' }}>
+                  {detailsSaveError}
+                </div>
+              )}
+              <div className="form-actions" style={{ marginTop: '1.25rem' }}>
+                <button
+                  type="button"
+                  className="button button--secondary"
+                  onClick={() => { setEditingDetails(false); setDetailsSaveError(''); }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="button button--primary"
+                  onClick={handleSaveDetails}
+                  disabled={isSavingDetails || !detailsForm.title.trim()}
+                >
+                  {isSavingDetails ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="detail-settings-list">
+              <div className="detail-setting-row">
+                <span className="detail-setting-key">Schedule</span>
+                <span className="detail-setting-val">
+                  {formatDate(exam.startTime)}&ensp;·&ensp;{formatDuration(exam.durationMinutes)}
+                  {(exam.windowBufferMinutes ?? 0) > 0 && (
+                    <span className="text-muted" style={{ fontSize: '0.82rem', marginLeft: '0.4rem' }}>
+                      +{exam.windowBufferMinutes}min buffer
+                    </span>
+                  )}
+                </span>
+              </div>
+              <div className="detail-setting-row">
+                <span className="detail-setting-key">Assessment</span>
+                <span className="detail-setting-val">
+                  {exam.assessmentType === 'coursework' ? 'Coursework' : 'Final Exam'}
+                  &ensp;·&ensp;
+                  <strong>{exam.weightPercentage ?? (exam.assessmentType === 'coursework' ? 40 : 60)}%</strong> of grade
+                </span>
+              </div>
+              <div className="detail-setting-row">
+                <span className="detail-setting-key">Format</span>
+                <span className="detail-setting-val">
+                  {exam.questionSource === 'pdf' ? 'PDF Question Paper' : 'Question Builder'}
+                  &ensp;·&ensp;
+                  {exam.allowFileUpload ? 'File uploads enabled' : 'No file attachments'}
+                </span>
+              </div>
+              {exam.erpCourseCode && (
+                <div className="detail-setting-row">
+                  <span className="detail-setting-key">Course</span>
+                  <span className="detail-setting-val">{exam.erpCourseCode}</span>
+                </div>
+              )}
+              {exam.description && (
+                <div className="detail-setting-row">
+                  <span className="detail-setting-key">Description</span>
+                  <span className="detail-setting-val" style={{ color: 'var(--color-text-muted)' }}>{exam.description}</span>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
