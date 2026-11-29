@@ -164,9 +164,58 @@ router.get(
           ORDER BY c.target_year ASC, c.target_semester ASC, c.course_code ASC
         `) as any[];
 
-        if (Array.isArray(rows) && rows.length > 0) {
-          console.info(`[erp-courses] Loaded ${rows.length} courses directly from ERP database`);
-          return res.json({ success: true, courses: rows, source: 'database' });
+        const allCourses = Array.isArray(rows) ? [...rows] : [];
+
+        // Also query programmes so every programme is guaranteed present
+        try {
+          const progRows = (await sql`
+            SELECT id, name, slug
+            FROM programmes
+            WHERE active = true
+            ORDER BY name ASC
+          `) as any[];
+
+          const existingProgIds = new Set(allCourses.map((r) => r.programme_id).filter(Boolean));
+          const existingCodes = new Set(allCourses.map((r) => r.course_code));
+          const stopWords = new Set(['of', 'in', 'and', 'the', 'for', 'to', 'a', 'an']);
+
+          for (const p of progRows) {
+            if (!existingProgIds.has(p.id)) {
+              const words = String(p.name || '')
+                .replace(/[^a-zA-Z0-9\s]/g, ' ')
+                .split(/\s+/)
+                .filter(Boolean);
+              const acronym = words
+                .filter((w) => !stopWords.has(w.toLowerCase()))
+                .map((w) => w[0].toUpperCase())
+                .join('') || `PRG${p.id}`;
+
+              let candidateCode = `${acronym}101`;
+              let counter = 101;
+              while (existingCodes.has(candidateCode)) {
+                candidateCode = `${acronym}${++counter}`;
+              }
+              existingCodes.add(candidateCode);
+
+              allCourses.push({
+                id: `p-${p.id}`,
+                course_code: candidateCode,
+                name: p.name,
+                credits: 3,
+                target_year: 1,
+                target_semester: 1,
+                programme_id: p.id,
+                programme_name: p.name,
+              });
+            }
+          }
+        } catch (progErr: any) {
+          console.warn('[erp-courses] Optional programme query error:', progErr.message);
+        }
+
+        if (allCourses.length > 0) {
+          console.info(`[erp-courses] Loaded ${allCourses.length} courses directly from ERP database`);
+          return res.json({ success: true, courses: allCourses, source: 'database' });
         }
       } catch (dbErr: any) {
         console.error('[erp-courses] ERP database query fallback also failed:', dbErr.message);
