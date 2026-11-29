@@ -113,49 +113,253 @@ export function SubmissionsList() {
   };
 
   const handleDownloadPdf = async (sub: Submission) => {
-    // Lazy-load html2pdf to avoid SSR issues
     const html2pdf = (await import('html2pdf.js')).default;
     const isFreeform = !!sub.answers?.freeform;
     let contentHtml = '';
+    const examDate = exam?.startTime ? new Date(exam.startTime) : null;
+    const scheduledDate = examDate && !Number.isNaN(examDate.getTime())
+      ? examDate.toLocaleDateString(undefined, { day: '2-digit', month: 'long', year: 'numeric' })
+      : '—';
+    const assessmentLabel = exam?.assessmentType === 'coursework'
+      ? 'Coursework'
+      : exam?.assessmentType === 'final_exam'
+        ? 'Final examination'
+        : 'Examination';
 
     if (isFreeform) {
-      // Use the actual HTML to preserve formatting (bold, italics, lists, etc.)
       const html = sub.answers.freeform || '<em>No answer provided</em>';
       const sanitized = sanitizeHtml(html);
-      contentHtml = `<div style="font-family: 'Georgia', serif; color: #111; font-size:0.95rem; line-height:1.6; background:#fff; padding:16px; border-radius:8px; word-break: break-word;">${sanitized}</div>`;
+      contentHtml = `<div class="answer-content answer-content--freeform">${sanitized}</div>`;
     } else {
       contentHtml = questions.map((q, i) => {
         const ansRaw = sub.answers?.[q.id] || '<em>No answer provided</em>';
-        // For long answers, preserve HTML formatting; for others, escape text
         const ansHtml = q.type === 'long_answer' ? sanitizeHtml(String(ansRaw)) : escapeHtml(String(ansRaw)).replace(/\n/g, '<br>');
         return `
-            <div style="margin-bottom: 24px; padding-bottom: 16px; border-bottom: 1px solid #e5e7eb">
-              <p style="font-weight:700; color:#1e3a5f; margin-bottom:8px">Q${i + 1}. ${escapeHtml(q.prompt)} <span style="font-weight:400; color:#6b7280; font-size:0.85em">(${q.marks} mark${q.marks !== 1 ? 's' : ''})</span></p>
-              <div style="padding-left:16px; color:#374151; word-break: break-word;">${ansHtml}</div>
-            </div>
+            <section class="answer-question">
+              <div class="answer-question-heading">
+                <strong>Question ${i + 1}</strong>
+                <span>${q.marks} mark${q.marks !== 1 ? 's' : ''}</span>
+              </div>
+              <div class="answer-question-prompt">${escapeHtml(q.prompt)}</div>
+              <div class="answer-content">${ansHtml}</div>
+            </section>
           `;
       }).join('');
     }
 
     const wrapper = document.createElement('div');
     wrapper.innerHTML = `
-      <div style="font-family: 'Georgia', serif; color: #111; max-width: 720px; margin: 0 auto; padding: 0">
-        <div style="background:var(--color-primary); color:white; padding:32px 40px; margin-bottom:32px">
-          <h1 style="margin:0 0 8px; font-size:1.4rem">${escapeHtml(exam?.title ?? 'Exam')}</h1>
-          <p style="margin:4px 0; font-size:0.9rem; opacity:0.8">Student: ${escapeHtml(sub.studentName)} &nbsp;|&nbsp; Reg: ${escapeHtml(sub.studentRegNumber)}</p>
-          <p style="margin:4px 0; font-size:0.85rem; opacity:0.6">Submitted: ${sub.submittedAt ? new Date(sub.submittedAt).toLocaleString() : 'Not submitted'}</p>
-        </div>
-        <div style="padding:0 40px 40px">${contentHtml}</div>
-      </div>
+      <article class="answer-pdf">
+        <header class="answer-pdf-header">
+          <div class="answer-pdf-masthead">
+            <img class="answer-pdf-logo" src="${window.location.origin}/logo_asset.png" alt="Multitech Business School">
+            <div class="answer-pdf-document-label">Examination answer script</div>
+          </div>
+          <div class="answer-pdf-title">
+            <div class="answer-pdf-eyebrow">${assessmentLabel}</div>
+            <h1>${escapeHtml(exam?.title ?? 'Examination')}</h1>
+            <div class="answer-pdf-meta">
+              <span><strong>Course</strong> ${escapeHtml(exam?.erpCourseCode || '—')}</span>
+              <span><strong>Date</strong> ${scheduledDate}</span>
+              <span><strong>Duration</strong> ${exam?.durationMinutes ?? '—'} minutes</span>
+            </div>
+          </div>
+          <div class="answer-pdf-candidate">
+            <div><span>Candidate name</span><strong>${escapeHtml(sub.studentName || 'Candidate')}</strong></div>
+            <div><span>Registration number</span><strong>${escapeHtml(sub.studentRegNumber || '—')}</strong></div>
+          </div>
+        </header>
+        <section class="answer-pdf-response">
+          <div class="answer-pdf-response-heading">Candidate response</div>
+          ${contentHtml || '<p class="answer-pdf-empty">No answer provided.</p>'}
+        </section>
+      </article>
     `;
 
-    html2pdf().set({
-      margin: 0,
-      filename: `${sub.studentName.replace(/\s+/g, '_')}_${(exam?.title ?? 'exam').replace(/\s+/g, '_')}.pdf`,
-      image: { type: 'jpeg', quality: 0.97 },
-      html2canvas: { scale: 2, useCORS: true },
-      jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
-    }).from(wrapper).save();
+    const style = document.createElement('style');
+    style.textContent = `
+      .answer-pdf {
+        width: 178mm;
+        color: #27364b;
+        background: #fff;
+        font-family: Inter, Arial, sans-serif;
+        font-size: 10pt;
+        line-height: 1.7;
+      }
+      .answer-pdf-header { margin-bottom: 9mm; }
+      .answer-pdf-masthead {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8mm;
+        padding-bottom: 5mm;
+        border-bottom: 2px solid #174b8f;
+      }
+      .answer-pdf-logo { display: block; width: 58mm; height: auto; }
+      .answer-pdf-document-label {
+        color: #53647b;
+        font-size: 8pt;
+        font-weight: 700;
+        letter-spacing: 1.1px;
+        text-align: right;
+        text-transform: uppercase;
+      }
+      .answer-pdf-title { padding: 7mm 0 5mm; }
+      .answer-pdf-eyebrow {
+        margin-bottom: 1.5mm;
+        color: #2363a5;
+        font-size: 8pt;
+        font-weight: 800;
+        letter-spacing: 1.5px;
+        text-transform: uppercase;
+      }
+      .answer-pdf-title h1 {
+        margin: 0;
+        color: #142a47;
+        font-size: 20pt;
+        font-weight: 700;
+        line-height: 1.3;
+        overflow-wrap: anywhere;
+      }
+      .answer-pdf-meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 3mm 8mm;
+        margin-top: 3mm;
+        color: #53647b;
+        font-size: 8.5pt;
+      }
+      .answer-pdf-meta strong { margin-right: 1mm; color: #263b58; }
+      .answer-pdf-candidate {
+        display: grid;
+        grid-template-columns: 1.3fr 1fr;
+        gap: 7mm;
+        padding: 4mm 5mm;
+        border: 1px solid #dbe3ec;
+        border-left: 3px solid #2363a5;
+        background: #f8fafc;
+      }
+      .answer-pdf-candidate div { display: flex; flex-direction: column; gap: 1mm; }
+      .answer-pdf-candidate span {
+        color: #68788d;
+        font-size: 7pt;
+        font-weight: 700;
+        letter-spacing: 1px;
+        text-transform: uppercase;
+      }
+      .answer-pdf-candidate strong { color: #172d4a; font-size: 9.5pt; overflow-wrap: anywhere; }
+      .answer-pdf-response-heading {
+        margin-bottom: 4mm;
+        padding-bottom: 2mm;
+        border-bottom: 1px solid #dce3eb;
+        color: #263b58;
+        font-size: 8pt;
+        font-weight: 800;
+        letter-spacing: 1.2px;
+        text-transform: uppercase;
+      }
+      .answer-content {
+        color: #27364b;
+        font-size: 10pt;
+        line-height: 1.8;
+        overflow-wrap: anywhere;
+        text-align: justify;
+        text-justify: inter-word;
+      }
+      .answer-content--freeform { min-height: 180mm; }
+      .answer-content p { margin: 0 0 3mm; }
+      .answer-content h1, .answer-content h2, .answer-content h3,
+      .answer-content h4, .answer-question-prompt {
+        color: #173b69;
+        font-weight: 700;
+        line-height: 1.4;
+        text-align: left;
+      }
+      .answer-content h1 { margin: 5mm 0 2mm; font-size: 16pt; }
+      .answer-content h2 { margin: 4mm 0 2mm; font-size: 13pt; }
+      .answer-content h3, .answer-content h4 { margin: 3mm 0 1.5mm; font-size: 11pt; }
+      .answer-content ul, .answer-content ol { margin: 0 0 3mm; padding-left: 7mm; }
+      .answer-content blockquote {
+        margin: 3mm 0;
+        padding-left: 4mm;
+        border-left: 2px solid #2363a5;
+        color: #52647a;
+        font-style: italic;
+        text-align: left;
+      }
+      .answer-content code {
+        color: #174b8f;
+        font-family: Consolas, monospace;
+        font-size: 9pt;
+      }
+      .answer-question {
+        margin-bottom: 7mm;
+        padding-bottom: 5mm;
+        border-bottom: 1px solid #dce3eb;
+      }
+      .answer-question-heading {
+        display: flex;
+        justify-content: space-between;
+        margin-bottom: 2mm;
+        color: #174b8f;
+        font-size: 8pt;
+        font-weight: 800;
+        letter-spacing: 0.5px;
+        text-transform: uppercase;
+      }
+      .answer-question-heading span { color: #68788d; font-weight: 600; }
+      .answer-question-prompt { margin-bottom: 3mm; font-size: 10pt; }
+      .answer-pdf-empty { color: #68788d; font-style: italic; }
+    `;
+    document.head.appendChild(style);
+    wrapper.style.cssText = 'position:fixed;left:-10000px;top:0;z-index:-1;background:#fff;';
+    document.body.appendChild(wrapper);
+
+    try {
+      const logo = wrapper.querySelector('img');
+      if (logo && !logo.complete) {
+        await new Promise<void>((resolve, reject) => {
+          logo.onload = () => resolve();
+          logo.onerror = () => reject(new Error('Unable to load the Multitech logo for the answer-sheet PDF.'));
+        });
+      }
+      if (logo && logo.naturalWidth === 0) {
+        throw new Error('Unable to load the Multitech logo for the answer-sheet PDF.');
+      }
+      await document.fonts.ready;
+
+      const pdfWorker = html2pdf().set({
+        margin: [14, 16, 20, 16],
+        filename: `${sub.studentName.replace(/\s+/g, '_')}_${(exam?.title ?? 'exam').replace(/\s+/g, '_')}.pdf`,
+        image: { type: 'jpeg', quality: 0.97 },
+        html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff' },
+        jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+        pagebreak: { mode: ['css', 'legacy'], avoid: ['.answer-question', 'img', 'blockquote', 'pre'] },
+      }).from(wrapper).toPdf();
+
+      const pdf = await pdfWorker.get('pdf');
+      const pageCount = pdf.getNumberOfPages();
+      const pageWidth = pdf.internal.pageSize.getWidth();
+      const pageHeight = pdf.internal.pageSize.getHeight();
+      for (let page = 1; page <= pageCount; page += 1) {
+        pdf.setPage(page);
+        pdf.setDrawColor(220, 227, 235);
+        pdf.setLineWidth(0.3);
+        pdf.line(16, pageHeight - 14, pageWidth - 16, pageHeight - 14);
+        pdf.setFont('helvetica', 'normal');
+        pdf.setFontSize(7);
+        pdf.setTextColor(100, 116, 139);
+        pdf.text('MULTITECH BUSINESS SCHOOL  ·  EXAMINATION ANSWER SCRIPT', 16, pageHeight - 9);
+        pdf.text(`Page ${page} of ${pageCount}`, pageWidth - 16, pageHeight - 9, { align: 'right' });
+      }
+
+      await pdfWorker.save();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Failed to generate the answer-sheet PDF.');
+    } finally {
+      document.body.removeChild(wrapper);
+      document.head.removeChild(style);
+    }
   };
 
   if (isLoading) return (
