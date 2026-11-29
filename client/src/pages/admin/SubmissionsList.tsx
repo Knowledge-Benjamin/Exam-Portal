@@ -312,8 +312,6 @@ export function SubmissionsList() {
       .answer-pdf-empty { color: #68788d; font-style: italic; }
     `;
     document.head.appendChild(style);
-    wrapper.style.cssText = 'position:fixed;left:-10000px;top:0;z-index:-1;background:#fff;';
-    document.body.appendChild(wrapper);
 
     try {
       const logo = wrapper.querySelector('img');
@@ -357,7 +355,6 @@ export function SubmissionsList() {
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Failed to generate the answer-sheet PDF.');
     } finally {
-      document.body.removeChild(wrapper);
       document.head.removeChild(style);
     }
   };
