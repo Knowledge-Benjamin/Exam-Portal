@@ -26,6 +26,7 @@ import { getExamStats } from '../services/examStatsService';
 import { getUserProfile } from '../services/authService';
 import { uploadPdfToDrive, getPdfStreamFromDrive, DriveCredentials, getDriveCredentialsFromUser } from '../services/driveService';
 import { env } from '../config/env';
+import { neon } from '@neondatabase/serverless';
 
 const router = Router();
 
@@ -98,41 +99,70 @@ router.get(
   requireAuth,
   requireRole('teacher', 'admin'),
   async (_req: Request, res: Response) => {
-    // Resolve ERP base URL: prefer explicit ERP_BASE_URL, then derive from ERP_WEBHOOK_URL
-    const erpBaseUrl = env.ERP_BASE_URL
-      || (env.ERP_WEBHOOK_URL ? (() => { try { return new URL(env.ERP_WEBHOOK_URL).origin; } catch { return ''; } })() : '');
+    // 1. Resolve ERP base URL: explicit ERP_BASE_URL > origin of ERP_WEBHOOK_URL > production default
+    const erpBaseUrl =
+      env.ERP_BASE_URL ||
+      (env.ERP_WEBHOOK_URL
+        ? (() => {
+            try {
+              return new URL(env.ERP_WEBHOOK_URL).origin;
+            } catch {
+              return '';
+            }
+          })()
+        : '') ||
+      'https://multitech-bussiness-school-server.onrender.com';
 
-    if (!erpBaseUrl) {
-      console.warn('[erp-courses] ERP_BASE_URL is not configured — returning empty course list');
-      return res.json({ success: true, courses: [], source: 'unconfigured' });
-    }
-
+    // Try HTTP fetch from ERP API
+    let httpErrorMsg = '';
     try {
       const response = await fetch(`${erpBaseUrl}/api/course-units`, {
         headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(15000), // 15s to allow for Render cold starts
       });
 
-      if (!response.ok) {
-        console.error(`[erp-courses] ERP returned HTTP ${response.status}`);
-        return res.json({ success: true, courses: [], source: 'error', message: `ERP returned ${response.status}` });
+      if (response.ok) {
+        const body = (await response.json()) as any;
+        if (body.success && Array.isArray(body.data) && body.data.length > 0) {
+          return res.json({ success: true, courses: body.data, source: 'live' });
+        }
+      } else {
+        httpErrorMsg = `HTTP ${response.status}`;
+        console.warn(`[erp-courses] ERP HTTP endpoint returned status ${response.status}`);
       }
-
-      const body = (await response.json()) as any;
-
-      // ERP returns { success: true, data: [...] }
-      if (body.success && Array.isArray(body.data)) {
-        return res.json({ success: true, courses: body.data, source: 'live' });
-      }
-
-      // Unexpected shape
-      console.warn('[erp-courses] Unexpected ERP response shape:', JSON.stringify(body).slice(0, 200));
-      return res.json({ success: true, courses: [], source: 'error', message: 'Unexpected ERP response format' });
-
     } catch (err: any) {
-      console.error('[erp-courses] Failed to reach ERP:', err.message);
-      return res.json({ success: true, courses: [], source: 'error', message: 'Could not reach ERP system' });
+      httpErrorMsg = err.message || 'Connection failed';
+      console.warn(`[erp-courses] ERP HTTP request to ${erpBaseUrl} failed:`, err.message);
     }
+
+    // 2. Resilient fallback: Direct ERP Database Query via Neon if ERP_DATABASE_URL is provided
+    if (env.ERP_DATABASE_URL) {
+      try {
+        const sql = neon(env.ERP_DATABASE_URL);
+        const rows = (await sql`
+          SELECT c.id, c.course_code, c.name, c.credits, c.target_year, c.target_semester,
+                 p.id as programme_id, p.name as programme_name
+          FROM courses c
+          LEFT JOIN programmes p ON c.programme_id = p.id
+          ORDER BY c.target_year ASC, c.target_semester ASC, c.course_code ASC
+        `) as any[];
+
+        if (Array.isArray(rows) && rows.length > 0) {
+          console.info(`[erp-courses] Loaded ${rows.length} courses directly from ERP database`);
+          return res.json({ success: true, courses: rows, source: 'database' });
+        }
+      } catch (dbErr: any) {
+        console.error('[erp-courses] ERP database query fallback also failed:', dbErr.message);
+      }
+    }
+
+    // If both failed, return empty array with descriptive status
+    return res.json({
+      success: true,
+      courses: [],
+      source: 'error',
+      message: `Could not reach ERP system (${httpErrorMsg || 'Endpoint unreachable'})`,
+    });
   },
 );
 

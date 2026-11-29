@@ -36,6 +36,7 @@ export const env = {
   GOOGLE_OAUTH_REDIRECT_URI: optional('GOOGLE_OAUTH_REDIRECT_URI', ''),
   ERP_WEBHOOK_URL: optional('ERP_WEBHOOK_URL', ''),
   ERP_BASE_URL: optional('ERP_BASE_URL', ''),
+  ERP_DATABASE_URL: optional('ERP_DATABASE_URL', ''),
   ERP_WEBHOOK_SECRET: optional('ERP_WEBHOOK_SECRET', ''),
   isProd: optional('NODE_ENV', 'development') === 'production',
 } as const;
