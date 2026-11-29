@@ -16,6 +16,10 @@ import {
 
 type AppIconKey = 'code' | 'doc' | 'sheet' | 'ide' | 'python' | 'notes' | 'calc';
 
+function displayProcessPath(path: string | undefined): string {
+  return (path ?? '').replace(/&#x5c;/gi, '\\');
+}
+
 function renderPresetIcon(iconKey: AppIconKey) {
   switch (iconKey) {
     case 'code':
@@ -335,7 +339,7 @@ export function SebSettingsConfig({
                 <code className="seb-active-code">{p.executable}</code>
                 <input
                   type="text"
-                  value={p.path ?? ''}
+                  value={displayProcessPath(p.path)}
                   disabled={disabled}
                   placeholder="Folder containing executable (e.g. %APPDATA%\\Vendor\\App\\)"
                   onChange={(e) => updateProcessPath(p.executable, e.target.value)}

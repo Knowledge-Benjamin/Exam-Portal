@@ -205,7 +205,7 @@ export async function generateAndPushSEBFile(examId: string): Promise<{ sebConfi
       identifier,
       originalName: p.originalName || p.executable,
       os,
-      path: p.path ?? '',
+      path: (p.path ?? '').replace(/&#x5c;/gi, '\\'),
       runInBackground: false,
       strongKill: true,
       title: p.title ?? p.executable,

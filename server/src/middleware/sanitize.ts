@@ -14,6 +14,9 @@ function escapeStrings(value: unknown, key?: string, parentKey?: string): unknow
     if (key && RAW_STRING_KEYS.has(key)) {
       return value;
     }
+    if (key === 'path' && parentKey === 'permittedProcesses') {
+      return value.trim();
+    }
     if (parentKey && HTML_CONTENT_KEYS.has(parentKey)) {
       return value;
     }
@@ -26,7 +29,10 @@ function escapeStrings(value: unknown, key?: string, parentKey?: string): unknow
   }
   if (value !== null && typeof value === 'object') {
     return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, escapeStrings(v, k, key)]),
+      Object.entries(value as Record<string, unknown>).map(([k, v]) => [
+        k,
+        escapeStrings(v, k, parentKey ?? key),
+      ]),
     );
   }
   return value;
