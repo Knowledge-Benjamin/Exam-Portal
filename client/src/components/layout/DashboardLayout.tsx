@@ -64,7 +64,7 @@ export function DashboardLayout() {
 
   const erpBaseUrl = typeof window !== 'undefined' && window.location.hostname === 'localhost'
     ? 'http://localhost:5173'
-    : 'https://portal.multitech.ac.ug';
+    : 'https://multitech.ac.ug';
 
   const userInitial = user?.fullName?.trim()?.charAt(0)?.toUpperCase() || 'A';
   const roleLabel = user?.role === 'admin' ? 'Administrator' : 'Lecturer';

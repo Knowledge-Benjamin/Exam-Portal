@@ -98,42 +98,41 @@ router.get(
   requireAuth,
   requireRole('teacher', 'admin'),
   async (_req: Request, res: Response) => {
-    try {
-      const erpBaseUrl = env.ERP_WEBHOOK_URL
-        ? new URL(env.ERP_WEBHOOK_URL).origin
-        : 'http://localhost:3000';
+    // Resolve ERP base URL: prefer explicit ERP_BASE_URL, then derive from ERP_WEBHOOK_URL
+    const erpBaseUrl = env.ERP_BASE_URL
+      || (env.ERP_WEBHOOK_URL ? (() => { try { return new URL(env.ERP_WEBHOOK_URL).origin; } catch { return ''; } })() : '');
 
-      const response = await fetch(`${erpBaseUrl}/api/course-units`, {
-        headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(3000),
-      });
-
-      if (response.ok) {
-        const body = (await response.json()) as any;
-        if (body.success && Array.isArray(body.data)) {
-          return res.json({ success: true, courses: body.data, source: 'live' });
-        }
-      }
-    } catch {
-      // ERP endpoint unreachable or timed out; return standard Multitech catalog
+    if (!erpBaseUrl) {
+      console.warn('[erp-courses] ERP_BASE_URL is not configured — returning empty course list');
+      return res.json({ success: true, courses: [], source: 'unconfigured' });
     }
 
-    const fallbackCourses = [
-      { id: '1', course_code: 'BIT1101', name: 'Computer Applications & Office Tech', credits: 4, programme_name: 'Bachelor of Information Technology', target_year: 1, target_semester: 1 },
-      { id: '2', course_code: 'BIT1102', name: 'Structured Programming in C', credits: 4, programme_name: 'Bachelor of Information Technology', target_year: 1, target_semester: 1 },
-      { id: '3', course_code: 'BIT1201', name: 'Database Management Systems', credits: 4, programme_name: 'Bachelor of Information Technology', target_year: 1, target_semester: 2 },
-      { id: '4', course_code: 'BIT2101', name: 'Object-Oriented Programming (Java)', credits: 4, programme_name: 'Bachelor of Information Technology', target_year: 2, target_semester: 1 },
-      { id: '5', course_code: 'BIT2201', name: 'Web Systems Development', credits: 4, programme_name: 'Bachelor of Information Technology', target_year: 2, target_semester: 2 },
-      { id: '6', course_code: 'BIT3101', name: 'Network Security & Cryptography', credits: 4, programme_name: 'Bachelor of Information Technology', target_year: 3, target_semester: 1 },
-      { id: '7', course_code: 'ACC1101', name: 'Principles of Accounting I', credits: 4, programme_name: 'Bachelor of Commerce', target_year: 1, target_semester: 1 },
-      { id: '8', course_code: 'ACC1201', name: 'Financial Accounting & Reporting', credits: 4, programme_name: 'Bachelor of Commerce', target_year: 1, target_semester: 2 },
-      { id: '9', course_code: 'BBA1101', name: 'Principles of Business Administration', credits: 3, programme_name: 'Bachelor of Business Administration', target_year: 1, target_semester: 1 },
-      { id: '10', course_code: 'BBA2101', name: 'Strategic Management & Leadership', credits: 3, programme_name: 'Bachelor of Business Administration', target_year: 2, target_semester: 1 },
-      { id: '11', course_code: 'CS101', name: 'Introduction to Computer Science', credits: 3, programme_name: 'Computer Science & IT', target_year: 1, target_semester: 1 },
-      { id: '12', course_code: 'DIT1101', name: 'Fundamentals of Computing', credits: 3, programme_name: 'Diploma in Information Technology', target_year: 1, target_semester: 1 },
-    ];
+    try {
+      const response = await fetch(`${erpBaseUrl}/api/course-units`, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(5000),
+      });
 
-    return res.json({ success: true, courses: fallbackCourses, source: 'fallback' });
+      if (!response.ok) {
+        console.error(`[erp-courses] ERP returned HTTP ${response.status}`);
+        return res.json({ success: true, courses: [], source: 'error', message: `ERP returned ${response.status}` });
+      }
+
+      const body = (await response.json()) as any;
+
+      // ERP returns { success: true, data: [...] }
+      if (body.success && Array.isArray(body.data)) {
+        return res.json({ success: true, courses: body.data, source: 'live' });
+      }
+
+      // Unexpected shape
+      console.warn('[erp-courses] Unexpected ERP response shape:', JSON.stringify(body).slice(0, 200));
+      return res.json({ success: true, courses: [], source: 'error', message: 'Unexpected ERP response format' });
+
+    } catch (err: any) {
+      console.error('[erp-courses] Failed to reach ERP:', err.message);
+      return res.json({ success: true, courses: [], source: 'error', message: 'Could not reach ERP system' });
+    }
   },
 );
 

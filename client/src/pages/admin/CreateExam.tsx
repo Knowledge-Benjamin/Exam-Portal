@@ -33,6 +33,7 @@ export function CreateExam() {
 
   const [courses, setCourses] = useState<ErpCourse[]>([]);
   const [isLoadingCourses, setIsLoadingCourses] = useState(false);
+  const [courseSource, setCourseSource] = useState<'live' | 'error' | 'unconfigured' | null>(null);
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
@@ -62,9 +63,16 @@ export function CreateExam() {
       .then((res) => {
         if (mounted && res.data?.courses) {
           setCourses(res.data.courses);
+          if (res.data.source && res.data.source !== 'live') {
+            setCourseSource(res.data.source);
+          } else {
+            setCourseSource('live');
+          }
         }
       })
-      .catch(() => {})
+      .catch(() => {
+        if (mounted) setCourseSource('error');
+      })
       .finally(() => {
         if (mounted) setIsLoadingCourses(false);
       });
@@ -147,7 +155,7 @@ export function CreateExam() {
   const webSystemUrl =
     typeof window !== 'undefined' && window.location.hostname === 'localhost'
       ? 'http://localhost:5173/lecturer/courses'
-      : 'https://portal.multitech.ac.ug/lecturer/courses';
+      : 'https://multitech.ac.ug/lecturer/courses';
 
   return (
     <div className="create-exam-shell">
@@ -191,6 +199,16 @@ export function CreateExam() {
               </label>
               {isLoadingCourses && (
                 <span className="form-hint-inline">Syncing catalog...</span>
+              )}
+              {!isLoadingCourses && courseSource === 'error' && (
+                <span className="form-hint-inline" style={{ color: 'var(--color-warning)' }}>
+                  ERP unavailable — type code manually
+                </span>
+              )}
+              {!isLoadingCourses && courseSource === 'live' && courses.length > 0 && (
+                <span className="form-hint-inline" style={{ color: 'var(--color-success)' }}>
+                  {courses.length} units loaded
+                </span>
               )}
             </div>
 
