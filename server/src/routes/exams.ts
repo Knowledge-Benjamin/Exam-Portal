@@ -1,6 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import multer from 'multer';
 import { requireAuth, requireRole } from '../middleware/auth';
+import { requireTrustedJsonOrigin } from '../middleware/csrfGuard';
 import {
   createExamSchema,
   updateExamSchema,
@@ -23,6 +24,11 @@ import {
 } from '../services/examService';
 import { getRoomEvents, countRoomEvents } from '../services/roomEventService';
 import { getExamStats } from '../services/examStatsService';
+import {
+  approveExamJoinRequest,
+  listExamJoinRequests,
+  rejectExamJoinRequest,
+} from '../services/examJoinService';
 import { getUserProfile } from '../services/authService';
 import { uploadPdfToDrive, getPdfStreamFromDrive, DriveCredentials, getDriveCredentialsFromUser } from '../services/driveService';
 import { env } from '../config/env';
@@ -58,6 +64,65 @@ const upload = multer({
 });
 
 // ─── Routes ──────────────────────────────────────────────────────────────────
+
+router.get(
+  '/:id/join-requests',
+  requireAuth,
+  requireRole('teacher', 'admin'),
+  async (req: Request<{ id: string }>, res: Response, next: NextFunction) => {
+    try {
+      await assertExamOwner(req.params.id, req.user!.sub, req.user!.role);
+      const requests = await listExamJoinRequests(req.params.id);
+      res.json({ requests });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.post(
+  '/:id/join-requests/:requestId/approve',
+  requireAuth,
+  requireRole('teacher', 'admin'),
+  requireTrustedJsonOrigin,
+  async (
+    req: Request<{ id: string; requestId: string }>,
+    res: Response,
+    next: NextFunction,
+  ) => {
+    try {
+      await assertExamOwner(req.params.id, req.user!.sub, req.user!.role);
+      const result = await approveExamJoinRequest(
+        req.params.id,
+        req.params.requestId,
+        req.user!.sub,
+      );
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.post(
+  '/:id/join-requests/:requestId/reject',
+  requireAuth,
+  requireRole('teacher', 'admin'),
+  requireTrustedJsonOrigin,
+  async (
+    req: Request<{ id: string; requestId: string }>,
+    res: Response,
+    next: NextFunction,
+  ) => {
+    try {
+      await assertExamOwner(req.params.id, req.user!.sub, req.user!.role);
+      await rejectExamJoinRequest(req.params.id, req.params.requestId, req.user!.sub);
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
 
 // GET /api/exams  (supports ?archived=true)
 router.get(

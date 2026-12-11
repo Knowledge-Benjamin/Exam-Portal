@@ -21,9 +21,8 @@ const SEB_CK_HEADER  = 'x-safeexambrowser-configkeyhash';
  *    according to the official SEB specification:
  *      headerHash = SHA-256( requestedURL + configKeyHex )
  *
- * 3. Supports strict mode via env.SEB_CONFIG_KEY === 'STRICT'. In default mode,
- *    an authentic SEB client is admitted with detailed warning logs if a legacy/stale
- *    DB key is encountered, preventing student lockout during live exams.
+ * 3. Strict mode is the default. A request must match the exam's stored Config Key;
+ *    lax admission is available only through an explicit non-production override.
  */
 export async function sebGuard(req: Request, res: Response, next: NextFunction): Promise<void> {
   const bekHash = req.headers[SEB_BEK_HEADER] as string | undefined;
@@ -31,7 +30,7 @@ export async function sebGuard(req: Request, res: Response, next: NextFunction):
   const anyHeaderHash = bekHash || ckHash;
 
   // In non-production, bypass when no SEB headers are present (allows dev work)
-  if (!env.isProd && !anyHeaderHash) {
+  if (!env.isProd && env.SEB_CONFIG_KEY !== 'STRICT' && !anyHeaderHash) {
     (req as Request & { sebHash?: string }).sebHash = 'dev-bypass';
     next();
     return;
@@ -93,6 +92,15 @@ export async function sebGuard(req: Request, res: Response, next: NextFunction):
     } catch { /* ignore */ }
   }
 
+  const isStrict = env.isProd || env.SEB_CONFIG_KEY === 'STRICT';
+  if (isStrict && (!examId || !sebConfigKey || !bekHash || !ckHash)) {
+    res.status(403).json({
+      error: 'Safe Exam Browser authentication failed.',
+      details: 'The exam configuration or required SEB authentication headers are missing.',
+    });
+    return;
+  }
+
   // ── Config Key validation ───────────────────────────────────────────────────
   if (sebConfigKey && ckHash) {
     const receivedCk = ckHash.trim().toLowerCase();
@@ -152,7 +160,6 @@ export async function sebGuard(req: Request, res: Response, next: NextFunction):
       `[seb] Config key hash mismatch: examId=${examId} DBKey=${keySnippet} ReceivedCK=${receivedCk} TestedUrls=[${Array.from(candidateUrls).join(', ')}]`,
     );
 
-    const isStrict = env.SEB_CONFIG_KEY === 'STRICT';
     if (isStrict) {
       res.status(403).json({
         error: 'Safe Exam Browser authentication failed. Config key mismatch.',

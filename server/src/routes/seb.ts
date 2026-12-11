@@ -2,11 +2,12 @@ import path from 'path';
 import multer from 'multer';
 import { Router, Request, Response, NextFunction } from 'express';
 import { sebGuard } from '../middleware/sebGuard';
-import { sebLimiter } from '../middleware/rateLimiter';
+import { apiLimiter, sebLimiter } from '../middleware/rateLimiter';
 import { requireExamAuth } from '../middleware/auth';
-import { processSEBJoin } from '../services/sebService';
+import { getExamByToken, processSEBJoin } from '../services/sebService';
 import { examJoinSchema, saveAnswersSchema } from '../utils/validators';
-import { getExamById, getQuestions } from '../services/examService';
+import { createExamJoinRequest, getExamJoinRequestStatus } from '../services/examJoinService';
+import { assertExamAcceptingSubmissions, getExamById, getQuestions } from '../services/examService';
 import { getSubmissionById, saveAnswers, finalSubmit, saveSubmissionFile } from '../services/submissionService';
 import { getUserProfile } from '../services/authService';
 import { getDriveCredentialsFromUser, uploadPdfToDrive, getPdfStreamFromDrive } from '../services/driveService';
@@ -44,55 +45,6 @@ router.get(
   sebLimiter,
   (req: Request<{ token: string }>, res: Response) => {
     res.redirect(`${env.CORS_ORIGIN}/exam-join/${req.params.token}`);
-  },
-);
-
-/**
- * POST /seb/join/:token
- *
- * Called by the React frontend after the student enters their name + reg number.
- * Validates the time window, creates the submission row, and issues the exam token.
- */
-router.post(
-  '/join/:token',
-  sebLimiter,
-  sebGuard,
-  async (req: Request<{ token: string }>, res: Response, next: NextFunction) => {
-    try {
-      const { studentName, studentRegNumber } = examJoinSchema.parse(req.body);
-      const ipAddress = req.ip ?? '';
-
-      const result = await processSEBJoin(
-        req.params.token,
-        studentName,
-        studentRegNumber,
-        ipAddress,
-      );
-
-      const cookieOpts = getCookieOptions(req);
-      console.info('[seb] issuing exam_token', {
-        origin: req.get('origin'),
-        host: req.get('host'),
-        protocol: req.protocol,
-        forwardedProto: req.get('x-forwarded-proto'),
-        cookieOpts,
-      });
-
-      res.cookie('exam_token', result.examToken, {
-        ...cookieOpts,
-        maxAge: 300 * 60 * 1000,
-      });
-
-      res.json({ 
-        ok: true, 
-        examId: result.examId,
-        examToken: result.examToken, // Also return token for socket.io handshake auth
-        studentName,
-        studentRegNumber,
-      });
-    } catch (err) {
-      next(err);
-    }
   },
 );
 
@@ -258,11 +210,7 @@ router.post(
         return;
       }
 
-      const exam = await getExamById(req.examSession!.examId);
-      if (!exam) {
-        res.status(404).json({ error: 'Exam not found' });
-        return;
-      }
+      const exam = await assertExamAcceptingSubmissions(req.examSession!.examId);
       if (!exam.allowFileUpload) {
         res.status(403).json({ error: 'File uploads are not enabled for this exam' });
         return;
@@ -387,6 +335,76 @@ router.post(
 );
 
 import { verifyStudentPin } from '../services/erpService';
+
+router.post(
+  '/join/:token',
+  sebLimiter,
+  sebGuard,
+  async (req: Request<{ token: string }>, res: Response, next: NextFunction) => {
+    try {
+      const { studentName, studentRegNumber } = examJoinSchema.parse(req.body);
+      const exam = await getExamByToken(req.params.token);
+      if (!exam) {
+        res.status(404).json({ error: 'Exam not found or link is invalid' });
+        return;
+      }
+
+      const request = await createExamJoinRequest(
+        exam.id,
+        studentName,
+        studentRegNumber,
+        req.ip ?? '',
+      );
+      if ('examToken' in request) {
+        const cookieOpts = getCookieOptions(req);
+        res.cookie('exam_token', request.examToken, {
+          ...cookieOpts,
+          maxAge: 90 * 60 * 1000,
+        });
+        res.json(request);
+        return;
+      }
+      res.status(202).json({ ok: true, ...request });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.get(
+  '/join/:token/requests/:requestId',
+  apiLimiter,
+  sebGuard,
+  async (
+    req: Request<{ token: string; requestId: string }>,
+    res: Response,
+    next: NextFunction,
+  ) => {
+    try {
+      const requestToken = req.get('x-join-request-token');
+      if (!requestToken) {
+        res.status(401).json({ error: 'Join request credential is required' });
+        return;
+      }
+      const exam = await getExamByToken(req.params.token);
+      if (!exam) {
+        res.status(404).json({ error: 'Exam not found or link is invalid' });
+        return;
+      }
+      const result = await getExamJoinRequestStatus(exam.id, req.params.requestId, requestToken);
+      if ('examToken' in result) {
+        const cookieOpts = getCookieOptions(req);
+        res.cookie('exam_token', result.examToken, {
+          ...cookieOpts,
+          maxAge: 90 * 60 * 1000,
+        });
+      }
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
 
 /**
  * POST /seb/join-with-pin/:token

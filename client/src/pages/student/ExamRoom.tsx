@@ -201,15 +201,23 @@ export function ExamRoom() {
 
   useEffect(() => {
     if (forceSubmitMsg) {
-      const currentForensics = trackerRef.current?.getEvents() || [];
-      axios.post('/seb/submission/submit', { answers: answersRef.current, forensics: currentForensics }, { withCredentials: true, headers: authHeaders }).catch(() => {});
-      if (id) {
-        try {
-          localStorage.removeItem(`exam_draft_answers_${id}`);
-        } catch {}
-      }
-      alert(forceSubmitMsg);
-      navigate('/', { replace: true });
+      axios.get('/seb/submission', { withCredentials: true, headers: authHeaders })
+        .then((res) => {
+          if (!res.data.submission?.isFinal) {
+            alert(`${forceSubmitMsg}\n\nDo not close this page until you have spoken with the exam supervisor.`);
+            return;
+          }
+          if (id) {
+            try {
+              localStorage.removeItem(`exam_draft_answers_${id}`);
+            } catch {}
+          }
+          alert(forceSubmitMsg);
+          navigate('/', { replace: true });
+        })
+        .catch(() => {
+          alert(`${forceSubmitMsg}\n\nWe could not verify the saved submission. Your local answers have been kept; please contact the exam supervisor before closing this page.`);
+        });
     }
   }, [forceSubmitMsg, navigate, id]);
 
@@ -343,12 +351,29 @@ export function ExamRoom() {
   }, [id, logForensicEvent]);
 
   const handleFinalSubmit = async () => {
+    if (isUploadingFile || selectedFile) {
+      alert(
+        isUploadingFile
+          ? 'Your answer file is still uploading. Please wait for the upload to finish before submitting.'
+          : 'You selected an answer file that has not been uploaded. Upload it or remove the selection before submitting.',
+      );
+      return;
+    }
+
     if (exam?.allowFileUpload && fileUploadError && !submission?.submissionFileName) {
       alert('Your file upload is invalid or failed. Please resolve the file error before submitting.');
       return;
     }
 
-    if (!window.confirm('Submit your examination paper? Once submitted, no further changes can be made.')) {
+    const unansweredCount = exam?.questionSource === 'pdf'
+      ? (countWords(answers.freeform || '') > 0 ? 0 : 1)
+      : questions.filter((question) => countWords(answers[question.id] || '') === 0).length;
+    const unansweredWarning = unansweredCount > 0
+      ? `\n\n${unansweredCount} ${unansweredCount === 1 ? 'answer is' : 'answers are'} blank.`
+      : '';
+    if (!window.confirm(
+      `Submit your examination paper? Once submitted, no further changes can be made.${unansweredWarning}\n\nChoose OK only if you are ready to submit.`,
+    )) {
       return;
     }
 

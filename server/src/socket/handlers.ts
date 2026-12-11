@@ -725,13 +725,24 @@ function startExamTimer(io: Server, examId: string): void {
       }, msUntilEnd);
 
       const forceSubmitTimeout = setTimeout(async () => {
+        let submissionFinalized = false;
+        try {
+          await forceSubmitAll(examId);
+          submissionFinalized = true;
+        } catch (err) {
+          console.error(`[examSocket] Failed to force-submit exam ${examId}:`, err);
+        }
+
         io.to(room).emit('exam:force-submit', {
-          message: 'Time is up. Your answers have been submitted automatically.',
+          message: submissionFinalized
+            ? 'Time is up. Your answers have been submitted automatically.'
+            : 'Time is up, but the system could not confirm your submission. Your local answers have been kept. Please contact the exam supervisor before closing this page.',
         });
         io.to(teacherRoomName(examId)).emit('exam:force-submit', {
-          message: 'Time is up. Student submissions have been forced closed.',
+          message: submissionFinalized
+            ? 'Time is up. Student submissions have been forced closed.'
+            : 'Time is up, but automatic submission could not be confirmed.',
         });
-        await forceSubmitAll(examId).catch(() => {});
         clearInterval(interval);
         activeTimers.delete(examId);
       }, msUntilEnd + 2500);

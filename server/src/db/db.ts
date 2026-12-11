@@ -63,7 +63,8 @@ async function syncMigrationJournalBaseline(migrationsFolder: string): Promise<v
     if (!fs.existsSync(journalPath)) return;
 
     const journal = JSON.parse(fs.readFileSync(journalPath, 'utf8'));
-    for (const entry of journal.entries) {
+    // Leave the newest migration pending so it can be applied to an existing database.
+    for (const entry of journal.entries.slice(0, -1)) {
       // Check both by timestamp AND by hash so re-numbered migrations are found
       const sqlFile = path.join(migrationsFolder, `${entry.tag}.sql`);
       let hash = entry.tag;

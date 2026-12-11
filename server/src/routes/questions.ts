@@ -20,8 +20,10 @@ const router = Router({ mergeParams: true });
 router.get(
   '/',
   requireAuth,
+  requireRole('teacher', 'admin'),
   async (req: Request<{ examId: string }>, res: Response, next: NextFunction) => {
     try {
+      await assertExamOwner(req.params.examId, req.user!.sub, req.user!.role);
       const qs = await getQuestions(req.params.examId);
       res.json({ questions: qs });
     } catch (err) {
@@ -37,7 +39,7 @@ router.post(
   requireRole('teacher', 'admin'),
   async (req: Request<{ examId: string }>, res: Response, next: NextFunction) => {
     try {
-      await assertExamOwner(req.params.examId, req.user!.sub);
+      await assertExamOwner(req.params.examId, req.user!.sub, req.user!.role);
       const data = createQuestionSchema.parse(req.body);
       const q = await addQuestion(req.params.examId, data);
       res.status(201).json({ question: q });
@@ -55,7 +57,7 @@ router.put(
   async (req: Request<{ examId: string }>, res: Response, next: NextFunction) => {
     try {
       const { order } = reorderQuestionsSchema.parse(req.body);
-      await reorderQuestions(req.params.examId, req.user!.sub, order);
+      await reorderQuestions(req.params.examId, req.user!.sub, order, req.user!.role);
       res.json({ ok: true });
     } catch (err) {
       next(err);
@@ -71,7 +73,7 @@ router.patch(
   async (req: Request<{ examId: string; questionId: string }>, res: Response, next: NextFunction) => {
     try {
       const data = updateQuestionSchema.parse(req.body);
-      const q = await updateQuestion(req.params.questionId, req.user!.sub, data);
+      const q = await updateQuestion(req.params.questionId, req.user!.sub, data, req.user!.role);
       res.json({ question: q });
     } catch (err) {
       next(err);
@@ -86,7 +88,7 @@ router.delete(
   requireRole('teacher', 'admin'),
   async (req: Request<{ examId: string; questionId: string }>, res: Response, next: NextFunction) => {
     try {
-      await deleteQuestion(req.params.questionId, req.user!.sub);
+      await deleteQuestion(req.params.questionId, req.user!.sub, req.user!.role);
       res.json({ ok: true });
     } catch (err) {
       next(err);

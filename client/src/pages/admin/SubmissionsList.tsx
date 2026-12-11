@@ -8,6 +8,15 @@ import { useSubmissionStatus } from '../../hooks/useSubmissionStatus';
 import { ExamWorkspaceNav } from '../../components/admin/ExamWorkspaceNav';
 import { ForensicsTimeline } from '../../components/admin/ForensicsTimeline';
 
+type ExamJoinRequest = {
+  id: string;
+  studentName: string;
+  studentRegNumber: string;
+  status: 'pending' | 'approving';
+  isRejoin: boolean;
+  createdAt: string;
+};
+
 // `stripHtml` was removed in favor of rendering sanitized HTML with DOMPurify
 // kept previous logic in git history if plain-text conversion is required later
 
@@ -42,12 +51,31 @@ export function SubmissionsList() {
   const [marks, setMarks] = useState<number>(0);
   const [teacherNote, setTeacherNote] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [joinRequests, setJoinRequests] = useState<ExamJoinRequest[]>([]);
+  const [joinRequestError, setJoinRequestError] = useState('');
+  const [processingJoinRequestId, setProcessingJoinRequestId] = useState<string | null>(null);
 
   // Track real-time submission status (active, left, submitted)
   const submissionStatusMap = useSubmissionStatus(id);
 
+  const fetchJoinRequests = async () => {
+    try {
+      const { data } = await api.get(`/exams/${id}/join-requests`);
+      setJoinRequests(data.requests);
+      setJoinRequestError('');
+    } catch {
+      setJoinRequestError('Unable to load candidate join requests.');
+    }
+  };
+
   useEffect(() => {
     fetchData();
+  }, [id]);
+
+  useEffect(() => {
+    fetchJoinRequests();
+    const interval = window.setInterval(fetchJoinRequests, 5000);
+    return () => window.clearInterval(interval);
   }, [id]);
 
   const fetchData = async () => {
@@ -153,7 +181,6 @@ export function SubmissionsList() {
         <header class="answer-pdf-header">
           <div class="answer-pdf-masthead">
             <img class="answer-pdf-logo" src="${window.location.origin}/logo_asset.png" alt="Multitech Business School">
-            <div class="answer-pdf-document-label">Examination answer script</div>
           </div>
           <div class="answer-pdf-title">
             <div class="answer-pdf-eyebrow">${assessmentLabel}</div>
@@ -190,20 +217,11 @@ export function SubmissionsList() {
       .answer-pdf-masthead {
         display: flex;
         align-items: center;
-        justify-content: space-between;
-        gap: 8mm;
-        padding-bottom: 5mm;
+        justify-content: center;
+        padding: 0 0 5mm;
         border-bottom: 2px solid #174b8f;
       }
-      .answer-pdf-logo { display: block; width: 58mm; height: auto; }
-      .answer-pdf-document-label {
-        color: #53647b;
-        font-size: 8pt;
-        font-weight: 700;
-        letter-spacing: 1.1px;
-        text-align: right;
-        text-transform: uppercase;
-      }
+      .answer-pdf-logo { display: block; width: 96mm; max-width: 100%; height: auto; }
       .answer-pdf-title { padding: 7mm 0 5mm; }
       .answer-pdf-eyebrow {
         margin-bottom: 1.5mm;
@@ -359,6 +377,26 @@ export function SubmissionsList() {
     }
   };
 
+  const handleJoinRequestDecision = async (request: ExamJoinRequest, decision: 'approve' | 'reject') => {
+    const action = decision === 'approve' ? 'approve' : 'reject';
+    const confirmation = decision === 'approve'
+      ? `Confirm that you have checked ${request.studentName}'s identification and registration number before approving access.`
+      : `Reject the exam access request for ${request.studentName}?`;
+    if (!window.confirm(confirmation)) return;
+
+    setProcessingJoinRequestId(request.id);
+    setJoinRequestError('');
+    try {
+      await api.post(`/exams/${id}/join-requests/${request.id}/${action}`, {});
+      await fetchJoinRequests();
+      if (decision === 'approve') await fetchData();
+    } catch (err: any) {
+      setJoinRequestError(err.response?.data?.error || `Unable to ${action} this request.`);
+    } finally {
+      setProcessingJoinRequestId(null);
+    }
+  };
+
   if (isLoading) return (
     <div className="page-content submission-placeholder" style={{ minHeight: '24rem' }}>
       <div className="submission-list-item-title" style={{ width: '18rem', height: '1.25rem', background: 'var(--color-border)', marginBottom: '1.25rem' }} />
@@ -413,6 +451,59 @@ export function SubmissionsList() {
           {error}
         </div>
       )}
+
+      <section className="panel-card panel-card--accent" style={{ marginBottom: '1.25rem' }}>
+        <div className="panel-header">
+          <div>
+            <p className="panel-card__subtitle">Candidate access requests</p>
+            <p style={{ margin: '0.35rem 0 0', color: 'var(--color-text-muted)', fontSize: '0.85rem' }}>
+              Verify each candidate’s identification in person before approving.
+            </p>
+          </div>
+          <span className="status-pill status-pill--idle">{joinRequests.length} pending</span>
+        </div>
+        {joinRequestError && (
+          <div className="panel-card panel-card--danger" role="alert">{joinRequestError}</div>
+        )}
+        {joinRequests.length === 0 ? (
+          <p className="submission-placeholder">No candidate access requests.</p>
+        ) : (
+          <div className="submission-list__items">
+            {joinRequests.map((request) => (
+              <div key={request.id} className="submission-list-item">
+                <div className="panel-header">
+                  <div>
+                    <p className="submission-list-item-title">{request.studentName}</p>
+                    <p className="submission-list-item-meta">
+                      {request.studentRegNumber}
+                      {request.isRejoin ? ' · Rejoin request for an unfinished attempt' : ''}
+                      {` · ${formatDate(request.createdAt)}`}
+                    </p>
+                  </div>
+                  <div className="panel-actions">
+                    <button
+                      type="button"
+                      className="button button--primary button--sm"
+                      disabled={processingJoinRequestId !== null || request.status !== 'pending'}
+                      onClick={() => handleJoinRequestDecision(request, 'approve')}
+                    >
+                      {processingJoinRequestId === request.id ? 'Processing…' : 'Approve'}
+                    </button>
+                    <button
+                      type="button"
+                      className="button button--outline button--sm"
+                      disabled={processingJoinRequestId !== null || request.status !== 'pending'}
+                      onClick={() => handleJoinRequestDecision(request, 'reject')}
+                    >
+                      Reject
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       <div className="submission-layout">
         <section className="panel-card panel-card--accent panel-card--full-height panel-card--overflow">

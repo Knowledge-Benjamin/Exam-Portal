@@ -53,7 +53,10 @@ export async function processSEBJoin(
   const existingSubmission = await findLatestSubmissionByRegNumber(exam.id, normalizedRegNumber);
 
   if (existingSubmission?.isFinal) {
-    throw new AppError(403, 'You have already submitted this exam.');
+    throw new AppError(
+      403,
+      'You have already submitted your work for this exam. Submitted work cannot be reopened while the exam is active.',
+    );
   }
 
   const submission = existingSubmission

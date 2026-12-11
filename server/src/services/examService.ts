@@ -56,6 +56,28 @@ export async function getExamById(examId: string) {
   return exam;
 }
 
+const FORCE_SUBMIT_GRACE_MS = 2500;
+
+export async function assertExamAcceptingSubmissions(examId: string, allowForceSubmitGrace = false) {
+  const exam = await getExamById(examId);
+  if (!exam) throw new AppError(404, 'Exam not found');
+
+  const now = Date.now();
+  const bufferMs = exam.windowBufferMinutes * 60 * 1000;
+  const opensAt = exam.startTime.getTime() - bufferMs;
+  const closesAt = exam.endTime.getTime() + bufferMs;
+  const isOpen = exam.status === 'active' && now >= opensAt && now <= closesAt;
+  const isForceSubmitGrace = allowForceSubmitGrace
+    && exam.status === 'closed'
+    && now > closesAt
+    && now <= closesAt + FORCE_SUBMIT_GRACE_MS;
+  if (!isOpen && !isForceSubmitGrace) {
+    throw new AppError(403, 'The exam submission window is closed');
+  }
+
+  return exam;
+}
+
 export async function assertExamOwner(examId: string, userId: string, role?: string) {
   const exam = await getExamById(examId);
   if (!exam) throw new AppError(404, 'Exam not found');

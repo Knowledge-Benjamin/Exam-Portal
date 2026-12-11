@@ -107,16 +107,7 @@ export function ExamEditor({ content, onChange, exam, submission, readOnly = fal
         <article className="exam-answer-sheet-paper" ref={paperRef}>
           <header className="exam-answer-sheet-header">
             <div className="exam-answer-sheet-masthead">
-              <div className="exam-answer-sheet-institution">
-                <img src="/logo_asset.png" alt="Multitech Business School" className="exam-answer-sheet-logo" />
-                <div>
-                  <p className="exam-answer-sheet-document-type">Examination answer script</p>
-                </div>
-              </div>
-              <div className="exam-answer-sheet-classification">
-                <span>Candidate copy</span>
-                <span>Secure assessment</span>
-              </div>
+              <img src="/logo_asset.png" alt="Multitech Business School" className="exam-answer-sheet-logo" />
             </div>
 
             <div className="exam-answer-sheet-title-block">
@@ -195,8 +186,6 @@ export function ExamEditor({ content, onChange, exam, submission, readOnly = fal
           box-shadow: 0 8px 28px rgba(23, 36, 59, 0.10), 0 1px 3px rgba(23, 36, 59, 0.05);
         }
         .exam-answer-sheet-masthead,
-        .exam-answer-sheet-institution,
-        .exam-answer-sheet-classification,
         .exam-answer-sheet-exam-meta,
         .exam-answer-sheet-footer,
         .exam-answer-sheet-page-status {
@@ -205,39 +194,16 @@ export function ExamEditor({ content, onChange, exam, submission, readOnly = fal
           justify-content: space-between;
         }
         .exam-answer-sheet-masthead {
-          gap: 20px;
-          padding-bottom: 20px;
+          justify-content: center;
+          padding: 0 0 20px;
           border-bottom: 2px solid #174b8f;
         }
-        .exam-answer-sheet-institution { justify-content: flex-start; gap: 12px; min-width: 0; }
-        .exam-answer-sheet-logo { display: block; width: 220px; max-width: 100%; height: auto; object-fit: contain; flex: 0 1 auto; }
-        .exam-answer-sheet-document-type {
-          margin: 0;
-          color: #53647b;
-          font-size: 9px;
-          font-weight: 700;
-          letter-spacing: 0.09em;
-          line-height: 1.45;
-          text-transform: uppercase;
-        }
-        .exam-answer-sheet-classification {
-          flex: 0 0 auto;
-          flex-direction: column;
-          align-items: flex-end;
-          gap: 4px;
-          color: #53647b;
-          font-size: 9px;
-          font-weight: 700;
-          letter-spacing: 0.1em;
-          line-height: 1.35;
-          text-align: right;
-          text-transform: uppercase;
-        }
-        .exam-answer-sheet-classification span:first-child {
-          padding: 5px 8px;
-          border: 1px solid #c9d8e9;
-          border-radius: 3px;
-          color: #174b8f;
+        .exam-answer-sheet-logo {
+          display: block;
+          width: 360px;
+          max-width: 100%;
+          height: auto;
+          object-fit: contain;
         }
         .exam-answer-sheet-title-block { padding: 25px 0 20px; }
         .exam-answer-sheet-eyebrow {
@@ -411,10 +377,7 @@ export function ExamEditor({ content, onChange, exam, submission, readOnly = fal
         @media (max-width: 600px) {
           .exam-answer-sheet-scroll { padding: 12px 8px 20px; }
           .exam-answer-sheet-paper { padding: 28px 24px; }
-          .exam-answer-sheet-masthead { align-items: flex-start; }
-          .exam-answer-sheet-logo { width: 175px; }
-          .exam-answer-sheet-document-type { font-size: 9px; }
-          .exam-answer-sheet-classification { font-size: 8px; }
+          .exam-answer-sheet-logo { width: 280px; }
           .exam-answer-sheet-title-block h1 { font-size: 19px; }
           .exam-answer-sheet-candidate { grid-template-columns: 1fr; gap: 12px; }
           .exam-answer-sheet-response-heading { align-items: flex-start; flex-direction: column; }

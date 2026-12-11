@@ -4,16 +4,24 @@ import axios from 'axios';
 
 const PIN_LENGTH = 6;
 
+type PendingJoinRequest = {
+  requestId: string;
+  requestToken: string;
+  isRejoin: boolean;
+};
+
 export function ExamJoin() {
   const { token } = useParams<{ token: string }>();
   const navigate = useNavigate();
 
-  const [joinMode, setJoinMode] = useState<'pin' | 'credentials'>('pin');
   const [digits, setDigits] = useState<string[]>(Array(PIN_LENGTH).fill(''));
-  const [studentName, setStudentName] = useState('');
-  const [studentRegNumber, setStudentRegNumber] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
+  const [requestCheckError, setRequestCheckError] = useState('');
+  const [joinMode, setJoinMode] = useState<'pin' | 'manual'>('pin');
+  const [studentName, setStudentName] = useState('');
+  const [studentRegNumber, setStudentRegNumber] = useState('');
+  const [pendingJoin, setPendingJoin] = useState<PendingJoinRequest | null>(null);
   const [verified, setVerified] = useState<{
     studentName: string;
     studentRegNumber: string;
@@ -22,10 +30,121 @@ export function ExamJoin() {
   const inputRefs = useRef<(HTMLInputElement | null)[]>(Array(PIN_LENGTH).fill(null));
 
   useEffect(() => {
-    if (joinMode === 'pin') {
+    if (!token) return;
+    const savedCredentialKey = `exam_join_credential_${token}`;
+    const savedRequestKey = `exam_join_request_${token}`;
+    let savedCredential: string | null = null;
+    let savedRequest: string | null = null;
+    try {
+      savedCredential = localStorage.getItem(savedCredentialKey);
+      savedRequest = savedCredential
+        || localStorage.getItem(savedRequestKey)
+        || sessionStorage.getItem(savedRequestKey);
+    } catch {
+      setRequestCheckError('Browser storage is unavailable. Keep this page open while you use the exam.');
+    }
+    if (savedRequest) {
+      try {
+        const request = JSON.parse(savedRequest) as PendingJoinRequest;
+        if (request.requestId && request.requestToken) {
+          setPendingJoin({
+            ...request,
+            isRejoin: Boolean(request.isRejoin || savedCredential),
+          });
+          setJoinMode('manual');
+        } else {
+          try {
+            localStorage.removeItem(savedCredentialKey);
+            localStorage.removeItem(savedRequestKey);
+            sessionStorage.removeItem(savedRequestKey);
+          } catch {
+            setRequestCheckError('Could not clear an invalid saved join request. You can still request access below.');
+          }
+        }
+      } catch {
+        try {
+          localStorage.removeItem(savedCredentialKey);
+          localStorage.removeItem(savedRequestKey);
+          sessionStorage.removeItem(savedRequestKey);
+        } catch {
+          setRequestCheckError('Could not clear an invalid saved join request. You can still request access below.');
+        }
+      }
+    } else {
       inputRefs.current[0]?.focus();
     }
-  }, [joinMode]);
+  }, [token]);
+
+  useEffect(() => {
+    if (!pendingJoin || !token) return;
+
+    const checkRequest = async () => {
+      try {
+        const res = await axios.get(
+          `/seb/join/${token}/requests/${pendingJoin.requestId}`,
+          {
+            headers: { 'x-join-request-token': pendingJoin.requestToken },
+            withCredentials: true,
+          },
+        );
+
+        if (res.data.status === 'approved' && res.data.examToken) {
+          try {
+            sessionStorage.setItem(`exam_token_${res.data.examId}`, res.data.examToken);
+            sessionStorage.setItem('current_exam_token', res.data.examToken);
+          } catch {
+            setRequestCheckError('Could not save this session locally. Keep this page open until your exam is loaded.');
+          }
+          try {
+            localStorage.setItem(
+              `exam_join_credential_${token}`,
+              JSON.stringify(pendingJoin),
+            );
+            localStorage.removeItem(`exam_join_request_${token}`);
+            sessionStorage.removeItem(`exam_join_request_${token}`);
+          } catch {
+            setRequestCheckError('Access was approved, but could not be saved for a future rejoin. Keep this page open until your exam is loaded.');
+          }
+          setVerified({
+            studentName: res.data.studentName,
+            studentRegNumber: res.data.studentRegNumber,
+          });
+          setPendingJoin(null);
+          setTimeout(() => {
+            navigate(`/exam/${res.data.examId}`, { state: { examToken: res.data.examToken } });
+          }, 1200);
+        } else if (res.data.status === 'rejected') {
+          try {
+            localStorage.removeItem(`exam_join_credential_${token}`);
+            localStorage.removeItem(`exam_join_request_${token}`);
+            sessionStorage.removeItem(`exam_join_request_${token}`);
+          } catch {
+            setRequestCheckError('Could not clear the rejected request from browser storage.');
+          }
+          setPendingJoin(null);
+          setError('Your request was not approved. Please speak with the exam supervisor.');
+        } else if (res.data.status === 'completed') {
+          try {
+            localStorage.removeItem(`exam_join_credential_${token}`);
+            localStorage.removeItem(`exam_join_request_${token}`);
+            sessionStorage.removeItem(`exam_join_request_${token}`);
+          } catch {
+            setRequestCheckError('Could not clear the completed request from browser storage.');
+          }
+          setPendingJoin(null);
+          setError('This attempt has already been submitted and cannot be reopened.');
+        } else {
+          setRequestCheckError('');
+        }
+      } catch {
+        setRequestCheckError('Unable to check approval right now. Keep this page open while you wait.');
+      }
+    };
+
+    checkRequest();
+    const interval = window.setInterval(checkRequest, 30000);
+    return () => window.clearInterval(interval);
+  }, [navigate, pendingJoin, token]);
 
   const pin = digits.join('');
   const isFull = pin.length === PIN_LENGTH && digits.every((d) => d !== '');
@@ -97,37 +216,49 @@ export function ExamJoin() {
     }
   };
 
-  const handleJoinCredentials = async (e: React.FormEvent) => {
+  const handleJoinManual = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!studentName.trim() || !studentRegNumber.trim()) {
-      setError('Please provide your name and student registration number.');
-      return;
-    }
+    if (!token || !studentName.trim() || !studentRegNumber.trim()) return;
+
     setIsLoading(true);
     setError('');
-    setVerified(null);
+    setRequestCheckError('');
     try {
-      const res = await axios.post(`/seb/join/${token}`, {
-        studentName: studentName.trim(),
-        studentRegNumber: studentRegNumber.trim(),
-      }, { withCredentials: true });
-
-      if (res.data.ok) {
-        if (res.data.examToken) {
-          try {
-            sessionStorage.setItem(`exam_token_${res.data.examId}`, res.data.examToken);
-            sessionStorage.setItem('current_exam_token', res.data.examToken);
-          } catch {}
+      const res = await axios.post(
+        `/seb/join/${token}`,
+        { studentName: studentName.trim(), studentRegNumber: studentRegNumber.trim() },
+        { withCredentials: true },
+      );
+      if (res.data.examToken) {
+        try {
+          sessionStorage.setItem(`exam_token_${res.data.examId}`, res.data.examToken);
+          sessionStorage.setItem('current_exam_token', res.data.examToken);
+        } catch {
+          setRequestCheckError('Could not save this session locally. Keep this page open until your exam is loaded.');
         }
         setVerified({
-          studentName: res.data.studentName || studentName.trim(),
-          studentRegNumber: res.data.studentRegNumber || studentRegNumber.trim(),
+          studentName: res.data.studentName,
+          studentRegNumber: res.data.studentRegNumber,
         });
-        setTimeout(() => { navigate(`/exam/${res.data.examId}`, { state: { examToken: res.data.examToken } }); }, 1500);
+        setTimeout(() => {
+          navigate(`/exam/${res.data.examId}`, { state: { examToken: res.data.examToken } });
+        }, 1200);
+        return;
+      }
+      const request: PendingJoinRequest = {
+        requestId: res.data.requestId,
+        requestToken: res.data.requestToken,
+        isRejoin: Boolean(res.data.isRejoin),
+      };
+      setPendingJoin(request);
+      try {
+        localStorage.setItem(`exam_join_request_${token}`, JSON.stringify(request));
+        sessionStorage.setItem(`exam_join_request_${token}`, JSON.stringify(request));
+      } catch {
+        setRequestCheckError('Keep this page open while you wait; this request could not be saved for recovery after closing the browser.');
       }
     } catch (err: any) {
-      const msg = err.response?.data?.error || err.response?.data?.message || 'Unable to join exam session.';
-      setError(msg);
+      setError(err.response?.data?.error || err.response?.data?.message || 'Unable to request exam access.');
     } finally {
       setIsLoading(false);
     }
@@ -144,42 +275,8 @@ export function ExamJoin() {
 
         <h1 className="exam-join-heading">Exam Verification</h1>
         <p className="exam-join-sub">
-          {joinMode === 'pin' ? 'Enter your 6-digit PIN from the student portal' : 'Enter your student credentials to begin'}
+          Enter your 6-digit PIN from the student portal
         </p>
-
-        {/* Verification mode toggle */}
-        {!verified && (
-          <div style={{ display: 'flex', gap: '4px', background: 'var(--color-bg)', padding: '4px', borderRadius: '10px', margin: '0.85rem 0 1.25rem' }}>
-            <button
-              type="button"
-              onClick={() => { setJoinMode('pin'); setError(''); }}
-              style={{
-                flex: 1, padding: '0.45rem', fontSize: '0.78rem', fontWeight: 700,
-                borderRadius: '8px', border: 'none', cursor: 'pointer',
-                background: joinMode === 'pin' ? '#fff' : 'transparent',
-                color: joinMode === 'pin' ? 'var(--color-navy)' : 'var(--color-text-muted)',
-                boxShadow: joinMode === 'pin' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
-                transition: 'all 0.15s ease',
-              }}
-            >
-              Portal PIN
-            </button>
-            <button
-              type="button"
-              onClick={() => { setJoinMode('credentials'); setError(''); }}
-              style={{
-                flex: 1, padding: '0.45rem', fontSize: '0.78rem', fontWeight: 700,
-                borderRadius: '8px', border: 'none', cursor: 'pointer',
-                background: joinMode === 'credentials' ? '#fff' : 'transparent',
-                color: joinMode === 'credentials' ? 'var(--color-navy)' : 'var(--color-text-muted)',
-                boxShadow: joinMode === 'credentials' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
-                transition: 'all 0.15s ease',
-              }}
-            >
-              Name &amp; Reg No.
-            </button>
-          </div>
-        )}
 
         {error && (
           <div className="exam-auth-error" role="alert" style={{ marginBottom: '1.25rem' }}>
@@ -206,104 +303,113 @@ export function ExamJoin() {
             <p style={{ fontSize: '0.82rem', color: 'var(--color-text-muted)', margin: '0 0 0.75rem' }}>{verified.studentRegNumber}</p>
             <p style={{ fontSize: '0.875rem', color: 'var(--color-text-muted)' }}>Starting your assessment…</p>
           </div>
-        ) : joinMode === 'pin' ? (
-          <>
-            {/* PIN boxes */}
-            <div className="exam-pin-row" role="group" aria-label="6-digit exam PIN">
-              {digits.map((digit, idx) => (
-                <input
-                  key={idx}
-                  ref={(el) => { inputRefs.current[idx] = el; }}
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  value={digit}
-                  aria-label={`PIN digit ${idx + 1}`}
-                  className="exam-pin-box"
-                  onChange={(e) => handleInput(e, idx)}
-                  onKeyDown={(e) => handleKeyDown(e, idx)}
-                  onPaste={(e) => handlePaste(e, idx)}
-                  onFocus={(e) => e.target.select()}
-                  disabled={isLoading}
-                  autoComplete="off"
-                />
-              ))}
-            </div>
-
-            <button
-              type="button"
-              className="exam-auth-submit"
-              onClick={handleJoinPin}
-              disabled={!isFull || isLoading}
-            >
-              {isLoading ? (
-                <>
-                  <svg className="exam-auth-spinner" width="18" height="18" fill="none" viewBox="0 0 24 24">
-                    <circle style={{ opacity: 0.25 }} cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                    <path style={{ opacity: 0.75 }} fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                  </svg>
-                  <span>Verifying…</span>
-                </>
-              ) : (
-                <span>Enter Exam</span>
-              )}
-            </button>
-
-            <p style={{ marginTop: '1.25rem', fontSize: '0.8rem', color: 'var(--color-text-muted)', textAlign: 'center' }}>
-              Your PIN is in <strong>Student Portal → Online Exams</strong>
+        ) : pendingJoin ? (
+          <div style={{ textAlign: 'center', padding: '1.5rem 0' }}>
+            <p style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--color-navy)' }}>
+              Waiting for staff approval
             </p>
-          </>
+            <p style={{ color: 'var(--color-text-muted)', fontSize: '0.875rem', lineHeight: 1.6 }}>
+              Please show your identification to the exam supervisor. Access will begin after they approve your request.
+              {pendingJoin.isRejoin && ' Your existing unfinished attempt will be resumed.'}
+            </p>
+            {requestCheckError && (
+              <p role="status" style={{ color: 'var(--color-text-muted)', fontSize: '0.8rem' }}>{requestCheckError}</p>
+            )}
+          </div>
         ) : (
-          <form onSubmit={handleJoinCredentials} style={{ display: 'grid', gap: '0.9rem' }}>
-            <div>
-              <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--color-navy)', marginBottom: '4px' }}>
-                Full Name
-              </label>
-              <input
-                type="text"
-                required
-                value={studentName}
-                onChange={(e) => setStudentName(e.target.value)}
-                placeholder="e.g. John Mukasa"
-                className="form-input"
-                disabled={isLoading}
-              />
+          <>
+            <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.25rem' }}>
+              <button
+                type="button"
+                className="button button--outline"
+                onClick={() => { setJoinMode('pin'); setError(''); }}
+                aria-pressed={joinMode === 'pin'}
+                style={{ flex: 1, borderColor: joinMode === 'pin' ? 'var(--color-primary)' : undefined }}
+              >
+                Student PIN
+              </button>
+              <button
+                type="button"
+                className="button button--outline"
+                onClick={() => { setJoinMode('manual'); setError(''); }}
+                aria-pressed={joinMode === 'manual'}
+                style={{ flex: 1, borderColor: joinMode === 'manual' ? 'var(--color-primary)' : undefined }}
+              >
+                Staff approval
+              </button>
             </div>
 
-            <div>
-              <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--color-navy)', marginBottom: '4px' }}>
-                Registration Number
-              </label>
-              <input
-                type="text"
-                required
-                value={studentRegNumber}
-                onChange={(e) => setStudentRegNumber(e.target.value)}
-                placeholder="e.g. MBS/2024/014"
-                className="form-input"
-                disabled={isLoading}
-              />
-            </div>
-
-            <button
-              type="submit"
-              className="exam-auth-submit"
-              disabled={!studentName.trim() || !studentRegNumber.trim() || isLoading}
-              style={{ marginTop: '0.5rem' }}
-            >
-              {isLoading ? (
-                <>
-                  <svg className="exam-auth-spinner" width="18" height="18" fill="none" viewBox="0 0 24 24">
-                    <circle style={{ opacity: 0.25 }} cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                    <path style={{ opacity: 0.75 }} fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                  </svg>
-                  <span>Verifying…</span>
-                </>
-              ) : (
-                <span>Enter Exam</span>
-              )}
-            </button>
-          </form>
+            {joinMode === 'pin' ? (
+              <>
+                <div className="exam-pin-row" role="group" aria-label="6-digit exam PIN">
+                  {digits.map((digit, idx) => (
+                    <input
+                      key={idx}
+                      ref={(el) => { inputRefs.current[idx] = el; }}
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={digit}
+                      aria-label={`PIN digit ${idx + 1}`}
+                      className="exam-pin-box"
+                      onChange={(e) => handleInput(e, idx)}
+                      onKeyDown={(e) => handleKeyDown(e, idx)}
+                      onPaste={(e) => handlePaste(e, idx)}
+                      onFocus={(e) => e.target.select()}
+                      disabled={isLoading}
+                      autoComplete="off"
+                    />
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className="exam-auth-submit"
+                  onClick={handleJoinPin}
+                  disabled={!isFull || isLoading}
+                >
+                  {isLoading ? 'Verifying…' : 'Enter Exam'}
+                </button>
+                <p style={{ marginTop: '1.25rem', fontSize: '0.8rem', color: 'var(--color-text-muted)', textAlign: 'center' }}>
+                  Your PIN is in <strong>Student Portal → Online Exams</strong>
+                </p>
+              </>
+            ) : (
+              <form onSubmit={handleJoinManual}>
+                <label style={{ display: 'block', marginBottom: '0.9rem', color: 'var(--color-text-muted)', fontSize: '0.85rem' }}>
+                  Full name
+                  <input
+                    className="form-input"
+                    value={studentName}
+                    onChange={(e) => setStudentName(e.target.value)}
+                    required
+                    minLength={2}
+                    maxLength={100}
+                    autoComplete="name"
+                    style={{ marginTop: '0.35rem' }}
+                  />
+                </label>
+                <label style={{ display: 'block', marginBottom: '0.9rem', color: 'var(--color-text-muted)', fontSize: '0.85rem' }}>
+                  Registration number
+                  <input
+                    className="form-input"
+                    value={studentRegNumber}
+                    onChange={(e) => setStudentRegNumber(e.target.value)}
+                    required
+                    minLength={2}
+                    maxLength={50}
+                    autoComplete="off"
+                    style={{ marginTop: '0.35rem' }}
+                  />
+                </label>
+                <button type="submit" className="exam-auth-submit" disabled={isLoading}>
+                  {isLoading ? 'Requesting approval…' : 'Request staff approval'}
+                </button>
+                <p style={{ marginTop: '1rem', fontSize: '0.8rem', color: 'var(--color-text-muted)', textAlign: 'center' }}>
+                  Your supervisor will verify your identification before granting access.
+                </p>
+              </form>
+            )}
+          </>
         )}
       </div>
     </div>

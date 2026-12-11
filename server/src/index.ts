@@ -58,6 +58,7 @@ app.use(
       'x-exam-token',
       'x-safeexambrowser-requesthash',
       'x-safeexambrowser-configkeyhash',
+      'x-join-request-token',
       'x-requested-with',
       'Accept',
     ],
@@ -112,7 +113,7 @@ async function bootstrap() {
   httpServer.listen(env.PORT, '0.0.0.0', () => {
     console.log(`[server] Running on port ${env.PORT} (0.0.0.0) (${env.NODE_ENV})`);
     console.log(`[server] CORS origin: ${env.CORS_ORIGIN}`);
-    console.log(`[server] SEB validation: ${env.SEB_CONFIG_KEY === 'NONE' ? 'header-presence only' : 'HMAC enabled'}`);
+    console.log(`[server] SEB validation: ${env.isProd || env.SEB_CONFIG_KEY === 'STRICT' ? 'HMAC enabled' : 'header-presence only'}`);
 
     // Initialize event-driven exam closure timers (zero periodic database polling)
     examScheduler.init(io).catch((err) => {

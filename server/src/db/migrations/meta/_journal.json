@@ -36,6 +36,13 @@
       "when": 1793311552280,
       "tag": "0004_archived_at_column",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796994000000,
+      "tag": "0011_exam_join_requests",
+      "breakpoints": true
     }
   ]
 }

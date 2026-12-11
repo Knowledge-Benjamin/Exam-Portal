@@ -72,7 +72,7 @@ router.get(
   requireRole('teacher', 'admin'),
   async (req: Request<{ examId: string }>, res: Response, next: NextFunction) => {
     try {
-      await assertExamOwner(req.params.examId, req.user!.sub);
+      await assertExamOwner(req.params.examId, req.user!.sub, req.user!.role);
       const subs = await getAllSubmissions(req.params.examId);
       res.json({ submissions: subs });
     } catch (err) {
@@ -89,6 +89,12 @@ router.patch(
   async (req: Request<{ submissionId: string }>, res: Response, next: NextFunction) => {
     try {
       const { marksAwarded, teacherNote } = markSubmissionSchema.parse(req.body);
+      const submission = await getSubmissionById(req.params.submissionId);
+      if (!submission) {
+        res.status(404).json({ error: 'Submission not found' });
+        return;
+      }
+      await assertExamOwner(submission.examId, req.user!.sub, req.user!.role);
       const sub = await markSubmission(req.params.submissionId, marksAwarded, teacherNote);
 
       // Fire-and-forget: push grade to ERP for reconciliation
@@ -134,7 +140,7 @@ router.get(
         return;
       }
 
-      await assertExamOwner(submission.examId, req.user!.sub);
+      await assertExamOwner(submission.examId, req.user!.sub, req.user!.role);
       if (!submission.submissionFileId) {
         res.status(404).json({ error: 'No uploaded file attached to this submission' });
         return;

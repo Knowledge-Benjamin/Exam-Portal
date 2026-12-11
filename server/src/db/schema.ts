@@ -157,6 +157,26 @@ export const submissions = pgTable('submissions', {
   };
 });
 
+export const examJoinRequests = pgTable('exam_join_requests', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  examId: uuid('exam_id')
+    .notNull()
+    .references(() => exams.id, { onDelete: 'cascade' }),
+  studentName: text('student_name').notNull(),
+  studentRegNumber: text('student_reg_number').notNull(),
+  requestTokenHash: text('request_token_hash').notNull().unique(),
+  status: varchar('status', { length: 20 }).notNull().default('pending'),
+  isRejoin: boolean('is_rejoin').notNull().default(false),
+  submissionId: uuid('submission_id').references(() => submissions.id, { onDelete: 'set null' }),
+  ipAddress: text('ip_address'),
+  decidedBy: uuid('decided_by').references(() => users.id, { onDelete: 'set null' }),
+  decidedAt: timestamp('decided_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+  examStatusIdx: index('exam_join_requests_exam_status_idx').on(table.examId, table.status),
+}));
+
 export const examRoomEventTypeEnum = pgEnum('exam_room_event_type', [
   'joined',
   'left',

@@ -11,16 +11,20 @@ function clean(val: string | undefined): string {
   return cleaned;
 }
 
-function required(key: string, fallback?: string): string {
+function required(key: string): string {
   const raw = process.env[key];
   const val = clean(raw);
   if (!val) {
-    if (fallback !== undefined) {
-      console.warn(`[env] Notice: "${key}" is not set in environment or .env. Using fallback.`);
-      return fallback;
-    }
     console.error(`[FATAL] Missing required environment variable: ${key}`);
     throw new Error(`Missing required environment variable: ${key}`);
+  }
+  return val;
+}
+
+function requiredSecret(key: string): string {
+  const val = required(key);
+  if (val.length < 32) {
+    throw new Error(`Environment variable ${key} must be at least 32 characters long`);
   }
   return val;
 }
@@ -32,15 +36,23 @@ function optional(key: string, fallback: string): string {
   return cleaned || fallback;
 }
 
+const jwtSecrets = {
+  JWT_ACCESS_SECRET: requiredSecret('JWT_ACCESS_SECRET'),
+  JWT_REFRESH_SECRET: requiredSecret('JWT_REFRESH_SECRET'),
+  JWT_EXAM_SECRET: requiredSecret('JWT_EXAM_SECRET'),
+  SSO_JWT_SECRET: requiredSecret('SSO_JWT_SECRET'),
+};
+
+if (new Set(Object.values(jwtSecrets)).size !== Object.keys(jwtSecrets).length) {
+  throw new Error('JWT and SSO secrets must be unique; configure a separate secret for each token type');
+}
+
 export const env = {
   NODE_ENV: optional('NODE_ENV', 'development'),
   PORT: parseInt(optional('PORT', '5000'), 10),
   DATABASE_URL: required('DATABASE_URL'),
-  JWT_ACCESS_SECRET: required('JWT_ACCESS_SECRET', 'multitech-access-default-secret-change-in-prod'),
-  JWT_REFRESH_SECRET: required('JWT_REFRESH_SECRET', 'multitech-refresh-default-secret-change-in-prod'),
-  JWT_EXAM_SECRET: required('JWT_EXAM_SECRET', 'multitech-exam-default-secret-change-in-prod'),
-  SSO_JWT_SECRET: required('SSO_JWT_SECRET', 'multitech-sso-default-secret-change-in-prod'),
-  SEB_CONFIG_KEY: optional('SEB_CONFIG_KEY', 'NONE'),
+  ...jwtSecrets,
+  SEB_CONFIG_KEY: optional('SEB_CONFIG_KEY', 'STRICT'),
   CORS_ORIGIN: optional('CORS_ORIGIN', 'http://localhost:5173'),
   UPLOAD_DIR: optional('UPLOAD_DIR', 'uploads'),
   MAX_FILE_SIZE_MB: parseInt(optional('MAX_FILE_SIZE_MB', '50'), 10),

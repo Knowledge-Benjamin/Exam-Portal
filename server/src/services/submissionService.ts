@@ -3,6 +3,7 @@ import { db } from '../db/db';
 import { submissions } from '../db/schema';
 import { AppError } from '../middleware/errorHandler';
 import { htmlToPlain } from '../utils/html';
+import { assertExamAcceptingSubmissions } from './examService';
 
 export async function findActiveSubmissionByRegNumber(
   examId: string,
@@ -85,6 +86,7 @@ export async function saveAnswers(
 
   if (!existing) throw new AppError(404, 'Submission record not found');
   if (existing.isFinal) throw new AppError(400, 'Exam already submitted');
+  await assertExamAcceptingSubmissions(existing.examId, true);
 
   // ensure we store a plain-text copy of any freeform HTML for teacher views
   const answersToStore = { ...answers } as Record<string, any>;
@@ -147,6 +149,7 @@ export async function saveSubmissionFile(
 
   if (!existing) throw new AppError(404, 'Submission record not found');
   if (existing.isFinal) throw new AppError(400, 'Exam already submitted');
+  await assertExamAcceptingSubmissions(existing.examId);
 
   const [updated] = await db
     .update(submissions)
@@ -173,7 +176,8 @@ export async function finalSubmit(
   const existing = await getSubmissionById(submissionId);
 
   if (!existing) throw new AppError(404, 'Submission record not found');
-  if (existing.isFinal) throw new AppError(400, 'Exam already submitted');
+  if (existing.isFinal) return existing;
+  if (!forcedSubmit) await assertExamAcceptingSubmissions(existing.examId, true);
 
   // store plain-text copy for freeform HTML
   const answersToStore = { ...answers } as Record<string, any>;
@@ -200,10 +204,14 @@ export async function finalSubmit(
   const [updated] = await db
     .update(submissions)
     .set(updates)
-    .where(eq(submissions.id, existing.id))
+    .where(and(eq(submissions.id, existing.id), eq(submissions.isFinal, false)))
     .returning();
 
-  return updated;
+  if (updated) return updated;
+
+  const latest = await getSubmissionById(existing.id);
+  if (latest?.isFinal) return latest;
+  throw new AppError(409, 'Submission could not be finalized. Your answers are still available; please try again.');
 }
 
 export async function getAllSubmissions(examId: string) {
