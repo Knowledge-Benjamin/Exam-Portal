@@ -337,6 +337,23 @@ router.post(
 import { verifyStudentPin } from '../services/erpService';
 
 router.get(
+  '/join/:token/info',
+  sebLimiter,
+  async (req: Request<{ token: string }>, res: Response, next: NextFunction) => {
+    try {
+      const exam = await getExamByToken(req.params.token);
+      if (!exam) {
+        res.status(404).json({ error: 'Exam not found or link is invalid' });
+        return;
+      }
+      res.json({ examTitle: exam.title });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.get(
   '/join/:token/approval-mode',
   sebLimiter,
   sebGuard,

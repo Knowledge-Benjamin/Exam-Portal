@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { useParams, useNavigate, useLocation } from 'react-router-dom';
+import { useParams, useLocation } from 'react-router-dom';
 import axios from 'axios';
 import type { Exam, Question, Submission } from '../../types';
 import { useSocket } from '../../hooks/useSocket';
@@ -20,7 +20,6 @@ function clamp(val: number, min: number, max: number) {
 
 export function ExamRoom() {
   const { id } = useParams<{ id: string }>();
-  const navigate = useNavigate();
   const location = useLocation();
   const examToken = (location.state as any)?.examToken ||
     (id ? sessionStorage.getItem(`exam_token_${id}`) : null) ||
@@ -225,14 +224,13 @@ export function ExamRoom() {
               localStorage.removeItem(`exam_draft_answers_${id}`);
             } catch {}
           }
-          alert(forceSubmitMsg);
-          navigate('/', { replace: true });
+          setSubmission(res.data.submission);
         })
         .catch(() => {
           alert(`${forceSubmitMsg}\n\nWe could not verify the saved submission. Your local answers have been kept; please contact the exam supervisor before closing this page.`);
         });
     }
-  }, [forceSubmitMsg, navigate, id]);
+  }, [forceSubmitMsg, id]);
 
   const fetchPdfBlob = async () => {
     if (!id) return;
@@ -399,20 +397,21 @@ export function ExamRoom() {
       ));
       const currentForensics = trackerRef.current?.getEvents() || [];
 
-      await axios.post(
+      const { data } = await axios.post(
         '/seb/submission/submit',
         { answers, forensics: currentForensics },
         { withCredentials: true, headers: authHeaders }
       );
+      if (!data.submission?.isFinal) {
+        throw new Error('The server did not confirm the submission. Please contact the exam supervisor before closing Safe Exam Browser.');
+      }
 
       if (id) {
         try {
           localStorage.removeItem(`exam_draft_answers_${id}`);
         } catch {}
       }
-
-      alert('Exam submitted successfully! You may now exit Safe Exam Browser.');
-      navigate('/', { replace: true });
+      setSubmission(data.submission);
     } catch (err: any) {
       alert(err.response?.data?.error || 'Failed to submit exam.');
     } finally {
@@ -564,22 +563,30 @@ export function ExamRoom() {
   }
 
   if (error || submission?.isFinal) {
+    const submitted = Boolean(submission?.isFinal);
     return (
       <div className="exam-room-shell" style={{ display: 'grid', placeItems: 'center', padding: '2rem' }}>
         <div className="card" style={{ maxWidth: '28rem', width: '100%', textAlign: 'center', padding: '2.5rem' }}>
-          <div style={{ width: '3.25rem', height: '3.25rem', borderRadius: '50%', background: submission?.isFinal ? 'var(--color-success-bg)' : 'var(--color-danger-bg)', border: `1px solid ${submission?.isFinal ? 'var(--color-success-border)' : 'var(--color-danger-border)'}`, display: 'grid', placeItems: 'center', margin: '0 auto 1rem', color: submission?.isFinal ? 'var(--color-success)' : 'var(--color-danger)' }}>
-            {submission?.isFinal ? (
+          <div style={{ width: '3.25rem', height: '3.25rem', borderRadius: '50%', background: submitted ? 'var(--color-success-bg)' : 'var(--color-danger-bg)', border: `1px solid ${submitted ? 'var(--color-success-border)' : 'var(--color-danger-border)'}`, display: 'grid', placeItems: 'center', margin: '0 auto 1rem', color: submitted ? 'var(--color-success)' : 'var(--color-danger)' }}>
+            {submitted ? (
               <svg width="22" height="22" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}><path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" /></svg>
             ) : (
               <svg width="22" height="22" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><circle cx="12" cy="12" r="9" /><path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4m0 4h.01" /></svg>
             )}
           </div>
           <h2 style={{ color: 'var(--color-navy)', fontSize: '1.25rem', margin: 0, fontWeight: 700 }}>
-            {submission?.isFinal ? 'Examination Completed' : 'Access Restricted'}
+            {submitted ? 'Submission Received' : 'Access Restricted'}
           </h2>
           <p style={{ color: 'var(--color-text-muted)', fontSize: '0.9rem', marginTop: '0.5rem', lineHeight: 1.5 }}>
-            {error || 'This exam paper has already been submitted.'}
+            {submitted
+              ? 'Your exam has been submitted successfully. You may now close Safe Exam Browser.'
+              : error}
           </p>
+          {submitted && submission?.submittedAt && (
+            <p style={{ color: 'var(--color-text-muted)', fontSize: '0.8rem', marginTop: '0.75rem' }}>
+              Submitted at {new Date(submission.submittedAt).toLocaleString()}
+            </p>
+          )}
         </div>
       </div>
     );

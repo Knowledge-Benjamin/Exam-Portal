@@ -24,6 +24,8 @@ export function ExamJoin() {
   const [digits, setDigits] = useState<string[]>(Array(PIN_LENGTH).fill(''));
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
+  const [examTitle, setExamTitle] = useState('');
+  const [examInfoError, setExamInfoError] = useState('');
   const [requestCheckError, setRequestCheckError] = useState('');
   const [joinMode, setJoinMode] = useState<'pin' | 'manual'>('pin');
   const [studentName, setStudentName] = useState('');
@@ -36,6 +38,18 @@ export function ExamJoin() {
   } | null>(null);
 
   const inputRefs = useRef<(HTMLInputElement | null)[]>(Array(PIN_LENGTH).fill(null));
+
+  useEffect(() => {
+    if (!token) return;
+    axios.get(`/seb/join/${token}/info`)
+      .then(({ data }) => setExamTitle(data.examTitle))
+      .catch((err: unknown) => {
+        const message = axios.isAxiosError(err)
+          ? err.response?.data?.error || 'Unable to load exam information.'
+          : 'Unable to load exam information.';
+        setExamInfoError(message);
+      });
+  }, [token]);
 
   useEffect(() => {
     if (!token) return;
@@ -322,6 +336,13 @@ export function ExamJoin() {
         </div>
 
         <h1 className="exam-join-heading">Exam Verification</h1>
+        <p className="exam-join-sub" role="status" aria-live="polite">
+          {examTitle
+            ? <>Joining exam: <strong>{examTitle}</strong></>
+            : examInfoError
+              ? 'Exam information is unavailable. Confirm this link with your supervisor.'
+              : 'Loading exam information…'}
+        </p>
         <p className="exam-join-sub">
           Enter your 6-digit PIN from the student portal
         </p>
