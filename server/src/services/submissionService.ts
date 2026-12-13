@@ -1,9 +1,10 @@
-import { eq, and, desc, sql } from 'drizzle-orm';
+import { eq, and, desc, sql, inArray, lt } from 'drizzle-orm';
 import { db } from '../db/db';
-import { submissions } from '../db/schema';
+import { submissions, submissionFiles } from '../db/schema';
 import { AppError } from '../middleware/errorHandler';
 import { htmlToPlain } from '../utils/html';
 import { assertExamAcceptingSubmissions } from './examService';
+import { MAX_SUBMISSION_FILES } from '../utils/fileTypes';
 
 export async function findActiveSubmissionByRegNumber(
   examId: string,
@@ -76,6 +77,83 @@ export async function getSubmissionById(submissionId: string) {
   return row ?? null;
 }
 
+export async function getSubmissionFiles(submissionId: string) {
+  return db
+    .select({
+      id: submissionFiles.id,
+      fileName: submissionFiles.fileName,
+      fileType: submissionFiles.fileType,
+      fileSize: submissionFiles.fileSize,
+      createdAt: submissionFiles.createdAt,
+    })
+    .from(submissionFiles)
+    .where(eq(submissionFiles.submissionId, submissionId))
+    .orderBy(submissionFiles.createdAt);
+}
+
+export async function getLatestSubmissionFileRecord(submissionId: string) {
+  const [file] = await db
+    .select()
+    .from(submissionFiles)
+    .where(eq(submissionFiles.submissionId, submissionId))
+    .orderBy(desc(submissionFiles.createdAt))
+    .limit(1);
+  return file ?? null;
+}
+
+export async function getSubmissionFile(submissionId: string, fileId: string) {
+  const [file] = await db
+    .select()
+    .from(submissionFiles)
+    .where(and(
+      eq(submissionFiles.submissionId, submissionId),
+      eq(submissionFiles.id, fileId),
+    ));
+  return file ?? null;
+}
+
+export async function getSubmissionWithFiles(submissionId: string) {
+  const submission = await getSubmissionById(submissionId);
+  if (!submission) return null;
+  const files = await getSubmissionFiles(submissionId);
+  return { ...submission, submissionFiles: files };
+}
+
+export async function reserveSubmissionFileSlot(submissionId: string) {
+  const [reserved] = await db
+    .update(submissions)
+    .set({
+      submissionFileCount: sql`${submissions.submissionFileCount} + 1`,
+      updatedAt: new Date(),
+    })
+    .where(and(
+      eq(submissions.id, submissionId),
+      eq(submissions.isFinal, false),
+      lt(submissions.submissionFileCount, MAX_SUBMISSION_FILES),
+    ))
+    .returning({ id: submissions.id });
+
+  if (reserved) return;
+
+  const submission = await getSubmissionById(submissionId);
+  if (!submission) throw new AppError(404, 'Submission record not found');
+  if (submission.isFinal) throw new AppError(400, 'Cannot upload files after final submission');
+  throw new AppError(400, `A maximum of ${MAX_SUBMISSION_FILES} files may be attached to one submission.`);
+}
+
+export async function releaseSubmissionFileSlot(submissionId: string) {
+  await db
+    .update(submissions)
+    .set({
+      submissionFileCount: sql`${submissions.submissionFileCount} - 1`,
+      updatedAt: new Date(),
+    })
+    .where(and(
+      eq(submissions.id, submissionId),
+      sql`${submissions.submissionFileCount} > 0`,
+    ));
+}
+
 export async function saveAnswers(
   submissionId: string,
   answers: Record<string, string>,
@@ -145,25 +223,45 @@ export async function saveSubmissionFile(
   fileType: string,
   fileSize: number,
 ) {
-  const existing = await getSubmissionById(submissionId);
-
-  if (!existing) throw new AppError(404, 'Submission record not found');
-  if (existing.isFinal) throw new AppError(400, 'Exam already submitted');
-  await assertExamAcceptingSubmissions(existing.examId);
-
-  const [updated] = await db
-    .update(submissions)
-    .set({
-      submissionFileId: fileId,
-      submissionFileName: fileName,
-      submissionFileType: fileType,
-      submissionFileSize: fileSize,
-      updatedAt: new Date(),
+  const [attachment] = await db
+    .insert(submissionFiles)
+    .values({
+      submissionId,
+      driveFileId: fileId,
+      fileName,
+      fileType,
+      fileSize,
     })
-    .where(eq(submissions.id, existing.id))
-    .returning();
+    .returning({
+      id: submissionFiles.id,
+      fileName: submissionFiles.fileName,
+      fileType: submissionFiles.fileType,
+      fileSize: submissionFiles.fileSize,
+      createdAt: submissionFiles.createdAt,
+    });
 
-  return updated;
+  try {
+    const [updated] = await db
+      .update(submissions)
+      .set({
+        submissionFileId: fileId,
+        submissionFileName: fileName,
+        submissionFileType: fileType,
+        submissionFileSize: fileSize,
+        updatedAt: new Date(),
+      })
+      .where(and(
+        eq(submissions.id, submissionId),
+        eq(submissions.isFinal, false),
+      ))
+      .returning({ id: submissions.id });
+
+    if (!updated) throw new AppError(400, 'Cannot attach files after final submission');
+    return attachment;
+  } catch (err) {
+    await db.delete(submissionFiles).where(eq(submissionFiles.id, attachment.id));
+    throw err;
+  }
 }
 
 export async function finalSubmit(
@@ -236,6 +334,27 @@ export async function getAllSubmissions(examId: string) {
     .from(submissions)
     .where(eq(submissions.examId, examId));
 
+  const attachmentRows = rows.length > 0
+    ? await db
+      .select({
+        id: submissionFiles.id,
+        submissionId: submissionFiles.submissionId,
+        fileName: submissionFiles.fileName,
+        fileType: submissionFiles.fileType,
+        fileSize: submissionFiles.fileSize,
+        createdAt: submissionFiles.createdAt,
+      })
+      .from(submissionFiles)
+      .where(inArray(submissionFiles.submissionId, rows.map((row) => row.id)))
+      .orderBy(submissionFiles.createdAt)
+    : [];
+  const attachmentsBySubmission = new Map<string, typeof attachmentRows>();
+  for (const attachment of attachmentRows) {
+    const current = attachmentsBySubmission.get(attachment.submissionId) ?? [];
+    current.push(attachment);
+    attachmentsBySubmission.set(attachment.submissionId, current);
+  }
+
   // Ensure freeformPlain is present in results for teacher views
   return rows.map(r => {
     try {
@@ -243,10 +362,13 @@ export async function getAllSubmissions(examId: string) {
       if (typeof ans.freeform === 'string' && !ans.freeformPlain) {
         (r as any).answers = { ...ans, freeformPlain: htmlToPlain(ans.freeform) };
       }
-    } catch (e) {
+    } catch {
       // ignore and return row as-is
     }
-    return r;
+    return {
+      ...r,
+      submissionFiles: (attachmentsBySubmission.get(r.id) ?? []).map(({ submissionId: _submissionId, ...file }) => file),
+    };
   });
 }
 

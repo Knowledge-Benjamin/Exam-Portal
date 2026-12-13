@@ -145,6 +145,7 @@ export const submissions = pgTable('submissions', {
   submissionFileName: text('submission_file_name'),
   submissionFileType: text('submission_file_type'),
   submissionFileSize: integer('submission_file_size'),
+  submissionFileCount: integer('submission_file_count').notNull().default(0),
   forensicsTimeline: jsonb('forensics_timeline').default([]).$type<any[]>(),
   ipAddress: text('ip_address'),
   sebRequestHash: text('seb_request_hash'),
@@ -156,6 +157,20 @@ export const submissions = pgTable('submissions', {
     studentRegNumberIdx: index('submissions_student_reg_number_idx').on(table.studentRegNumber),
   };
 });
+
+export const submissionFiles = pgTable('submission_files', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  submissionId: uuid('submission_id')
+    .notNull()
+    .references(() => submissions.id, { onDelete: 'cascade' }),
+  driveFileId: text('drive_file_id').notNull().unique(),
+  fileName: text('file_name').notNull(),
+  fileType: text('file_type').notNull(),
+  fileSize: integer('file_size').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+  submissionIdIdx: index('submission_files_submission_id_idx').on(table.submissionId),
+}));
 
 export const examJoinRequests = pgTable('exam_join_requests', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -239,6 +254,11 @@ export const questionsRelations = relations(questions, ({ one }) => ({
 export const submissionsRelations = relations(submissions, ({ one, many }) => ({
   exam: one(exams, { fields: [submissions.examId], references: [exams.id] }),
   roomEvents: many(examRoomEvents),
+  files: many(submissionFiles),
+}));
+
+export const submissionFilesRelations = relations(submissionFiles, ({ one }) => ({
+  submission: one(submissions, { fields: [submissionFiles.submissionId], references: [submissions.id] }),
 }));
 
 export const refreshTokensRelations = relations(refreshTokens, ({ one }) => ({

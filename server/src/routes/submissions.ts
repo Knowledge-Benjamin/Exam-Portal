@@ -6,7 +6,15 @@ import { saveAnswersSchema, markSubmissionSchema } from '../utils/validators';
 import { assertExamOwner } from '../services/examService';
 import { getExamById } from '../services/examService';
 import { getUserProfile } from '../services/authService';
-import { getSubmissionById, saveAnswers, finalSubmit, getAllSubmissions, markSubmission } from '../services/submissionService';
+import {
+  getSubmissionById,
+  getSubmissionFile,
+  getLatestSubmissionFileRecord,
+  saveAnswers,
+  finalSubmit,
+  getAllSubmissions,
+  markSubmission,
+} from '../services/submissionService';
 import { getDriveCredentialsFromUser, getPdfStreamFromDrive } from '../services/driveService';
 import { downloadLimiter } from '../middleware/rateLimiter';
 
@@ -128,11 +136,15 @@ router.patch(
 
 // GET /api/submissions/file/:submissionId — teacher: download student-uploaded file
 router.get(
-  '/file/:submissionId',
+  '/file/:submissionId/:attachmentId?',
   requireAuth,
   requireRole('teacher', 'admin'),
   downloadLimiter,
-  async (req: Request<{ submissionId: string }>, res: Response, next: NextFunction) => {
+  async (
+    req: Request<{ submissionId: string; attachmentId?: string }>,
+    res: Response,
+    next: NextFunction,
+  ) => {
     try {
       const submission = await getSubmissionById(req.params.submissionId);
       if (!submission) {
@@ -141,8 +153,22 @@ router.get(
       }
 
       await assertExamOwner(submission.examId, req.user!.sub, req.user!.role);
-      if (!submission.submissionFileId) {
+      const file = req.params.attachmentId
+        ? await getSubmissionFile(submission.id, req.params.attachmentId)
+        : await getLatestSubmissionFileRecord(submission.id);
+      const driveFileId = req.params.attachmentId
+        ? file?.driveFileId
+        : file?.driveFileId ?? submission.submissionFileId;
+      const fileName = file?.fileName ?? submission.submissionFileName;
+      const fileType = file?.fileType ?? submission.submissionFileType;
+      const fileSize = file?.fileSize ?? submission.submissionFileSize;
+
+      if (!driveFileId || !fileName) {
         res.status(404).json({ error: 'No uploaded file attached to this submission' });
+        return;
+      }
+      if (req.params.attachmentId && !file) {
+        res.status(404).json({ error: 'Uploaded file not found for this submission' });
         return;
       }
 
@@ -159,22 +185,22 @@ router.get(
         teacherId: req.user!.sub,
       });
 
-      const stream = await getPdfStreamFromDrive(submission.submissionFileId, creds);
+      const stream = await getPdfStreamFromDrive(driveFileId, creds);
 
-      const rawName = submission.submissionFileName ?? 'submission';
+      const rawName = fileName ?? 'submission';
       const safeName = String(rawName).replace(/[\r\n"]/g, '_').slice(0, 255);
 
-      if (submission.submissionFileSize != null) {
-        res.setHeader('Content-Length', String(submission.submissionFileSize));
+      if (fileSize != null) {
+        res.setHeader('Content-Length', String(fileSize));
       }
-      res.setHeader('Content-Type', submission.submissionFileType ?? 'application/octet-stream');
+      res.setHeader('Content-Type', fileType ?? 'application/octet-stream');
       res.setHeader('Content-Disposition', `attachment; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(safeName)}`);
       res.setHeader('Cache-Control', 'no-cache');
 
       stream.on('error', (err) => {
         console.error('[submission file download] stream error', {
           submissionId: req.params.submissionId,
-          fileId: submission.submissionFileId,
+          fileId: driveFileId,
           error: err?.message,
         });
       });

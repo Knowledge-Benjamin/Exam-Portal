@@ -375,29 +375,42 @@ export function SubmissionsList() {
         pdf.text(`Page ${page} of ${pageCount}`, pageWidth - 16, pageHeight - 9, { align: 'right' });
       }
 
-      if (includeUploadedFile && sub.submissionFileId) {
-        const [pdfBlob, uploadedFile] = await Promise.all([
+      const submittedFiles = sub.submissionFiles?.length
+        ? sub.submissionFiles
+        : sub.submissionFileId && sub.submissionFileName
+          ? [{ id: '', fileName: sub.submissionFileName }]
+          : [];
+
+      if (includeUploadedFile && submittedFiles.length > 0) {
+        const [pdfBlob, ...uploadedFiles] = await Promise.all([
           pdfWorker.output('blob') as Promise<Blob>,
-          api.get(`/submissions/file/${sub.id}`, { responseType: 'arraybuffer' }),
+          ...submittedFiles.map((file) => api.get(
+            `/submissions/file/${sub.id}${file.id ? `/${encodeURIComponent(file.id)}` : ''}`,
+            { responseType: 'arraybuffer' },
+          )),
         ]);
         const safeStudentName = (sub.studentName || 'candidate')
           .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
           .trim()
           .replace(/\s+/g, '_')
           .slice(0, 100);
-        const uploadedFileName = (sub.submissionFileName || 'uploaded-submission')
-          .split(/[\\/]/)
-          .pop()!
-          .replace(/[<>:"|?*\x00-\x1f]/g, '_')
-          .slice(0, 180);
         const safeRegNumber = (sub.studentRegNumber || 'registration')
           .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
           .slice(0, 100);
         const folderName = `${safeStudentName}_${safeRegNumber}`;
-        const archive = zipSync({
+        const archiveEntries: Record<string, Uint8Array> = {
           [`${folderName}/Answer_Booklet.pdf`]: new Uint8Array(await pdfBlob.arrayBuffer()),
-          [`${folderName}/${uploadedFileName || 'uploaded-submission'}`]: new Uint8Array(uploadedFile.data),
+        };
+        submittedFiles.forEach((file, index) => {
+          const safeFileName = file.fileName
+            .split(/[\\/]/)
+            .pop()!
+            .replace(/[<>:"|?*\x00-\x1f]/g, '_')
+            .slice(0, 160) || 'uploaded-submission';
+          archiveEntries[`${folderName}/Attachments/${String(index + 1).padStart(2, '0')}_${safeFileName}`] =
+            new Uint8Array(uploadedFiles[index].data);
         });
+        const archive = zipSync(archiveEntries);
         const archiveBlob = new Blob([archive], { type: 'application/zip' });
         const archiveUrl = URL.createObjectURL(archiveBlob);
         const link = document.createElement('a');
@@ -600,7 +613,7 @@ export function SubmissionsList() {
                             ⚠️ Spikes
                           </span>
                         )}
-                        {sub.submissionFileId && (
+                        {(sub.submissionFiles?.length || sub.submissionFileId) && (
                           <button
                             type="button"
                             onClick={(e) => { e.stopPropagation(); handleDownloadPackage(sub); }}
@@ -651,7 +664,7 @@ export function SubmissionsList() {
                   <p className="panel-subtitle">{selectedSubmission.studentRegNumber}</p>
                 </div>
                 <div className="panel-actions">
-                  {selectedSubmission.submissionFileId && (
+                  {(selectedSubmission.submissionFiles?.length || selectedSubmission.submissionFileId) && (
                     <button
                       type="button"
                       onClick={() => handleDownloadPackage(selectedSubmission)}
@@ -676,6 +689,14 @@ export function SubmissionsList() {
                   </div>
                 </div>
               </div>
+              {(selectedSubmission.submissionFiles?.length || selectedSubmission.submissionFileName) && (
+                <p className="panel-subtitle" style={{ margin: '0.5rem 0 1rem' }}>
+                  <strong>Attached files:</strong>{' '}
+                  {selectedSubmission.submissionFiles?.length
+                    ? selectedSubmission.submissionFiles.map((file) => file.fileName).join(', ')
+                    : selectedSubmission.submissionFileName}
+                </p>
+              )}
 
               {/* View Selector Tabs: Answers vs Keystroke Forensics */}
               <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.25rem', borderBottom: '1px solid var(--color-border)', paddingBottom: '0.75rem' }}>

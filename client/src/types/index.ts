@@ -96,9 +96,18 @@ export interface Submission {
   submissionFileName?: string;
   submissionFileType?: string;
   submissionFileSize?: number;
+  submissionFiles?: SubmissionFile[];
   forensicsTimeline?: any[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface SubmissionFile {
+  id: string;
+  fileName: string;
+  fileType: string;
+  fileSize: number;
+  createdAt: string;
 }
 
 export interface ApiError {

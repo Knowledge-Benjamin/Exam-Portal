@@ -57,7 +57,7 @@ export function ExamRoom() {
   const [isPdfLoading, setIsPdfLoading] = useState(false);
   const [pdfError, setPdfError] = useState<{ message: string; details?: string } | null>(null);
   const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [isUploadingFile, setIsUploadingFile] = useState(false);
   const [fileUploadError, setFileUploadError] = useState<string | null>(null);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
@@ -113,6 +113,17 @@ export function ExamRoom() {
     exam?.sebSettings?.permittedProcesses && exam.sebSettings.permittedProcesses.length > 0
   );
   const allowExternalApps = Boolean(hasPermittedApps || exam?.allowFileUpload);
+  const attachedFiles = submission?.submissionFiles ?? (
+    submission?.submissionFileId && submission.submissionFileName
+      ? [{
+        id: 'legacy',
+        fileName: submission.submissionFileName,
+        fileType: submission.submissionFileType || 'application/octet-stream',
+        fileSize: submission.submissionFileSize || 0,
+        createdAt: '',
+      }]
+      : []
+  );
 
   const trackerRef = useRef<ForensicsTracker | null>(null);
   if (!trackerRef.current && id) {
@@ -362,16 +373,16 @@ export function ExamRoom() {
   }, [id, logForensicEvent]);
 
   const handleFinalSubmit = async () => {
-    if (isUploadingFile || selectedFile) {
+    if (isUploadingFile || selectedFiles.length > 0) {
       alert(
         isUploadingFile
           ? 'Your answer file is still uploading. Please wait for the upload to finish before submitting.'
-          : 'You selected an answer file that has not been uploaded. Upload it or remove the selection before submitting.',
+          : 'You selected files that have not been uploaded. Upload them or remove them before submitting.',
       );
       return;
     }
 
-    if (exam?.allowFileUpload && fileUploadError && !submission?.submissionFileName) {
+    if (exam?.allowFileUpload && fileUploadError && attachedFiles.length === 0) {
       alert('Your file upload is invalid or failed. Please resolve the file error before submitting.');
       return;
     }
@@ -393,7 +404,7 @@ export function ExamRoom() {
       const totalWords = Object.values(answers).reduce((acc, curr) => acc + countWords(curr), 0);
       logForensicEvent(trackerRef.current?.logSubmissionConfirmed(
         totalWords,
-        submission?.submissionFileName || undefined,
+        attachedFiles.map((file) => file.fileName).join(', ') || undefined,
       ));
       const currentForensics = trackerRef.current?.getEvents() || [];
 
@@ -420,74 +431,81 @@ export function ExamRoom() {
   };
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) {
-      setSelectedFile(null);
-      setFileUploadError(null);
-      return;
-    }
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    if (files.length === 0) return;
 
-    const blockedExtensions = [
+    const blockedExtensions = new Set([
       '.exe', '.bat', '.cmd', '.sh', '.msi', '.vbs', '.js', '.jar', '.com', '.scr',
       '.pif', '.application', '.gadget', '.hta', '.cpl', '.msc', '.msp', '.reg',
-      '.ps1', '.psm1', '.psd1', '.ws', '.wsf', '.vb', '.vbe',
-    ];
-
-    const fileNameLower = file.name.toLowerCase();
-    const isBlocked = blockedExtensions.some((ext) => fileNameLower.endsWith(ext));
-    if (isBlocked) {
-      setSelectedFile(null);
-      setFileUploadError('Executable and script files are blocked for security.');
+      '.ps1', '.psm1', '.psd1', '.ws', '.wsf', '.vb', '.vbe', '.vbe', '.dll',
+      '.sys', '.drv', '.ocx', '.vbe', '.jse', '.wsh', '.msp', '.mst', '.apk',
+      '.class', '.appx', '.msix', '.bash', '.zsh', '.ksh', '.fish', '.so',
+      '.dylib', '.elf', '.pyc', '.pyw',
+    ]);
+    const blockedFile = files.find((file) =>
+      blockedExtensions.has(file.name.slice(file.name.lastIndexOf('.')).toLowerCase()),
+    );
+    if (blockedFile) {
+      setFileUploadError(`${blockedFile.name}: executable and script files are blocked for security.`);
       return;
     }
 
-    const MAX_FILE_SIZE = 50 * 1024 * 1024;
-    if (file.size > MAX_FILE_SIZE) {
-      setSelectedFile(null);
-      setFileUploadError('File size exceeds the 50MB limit.');
+    const oversizedFile = files.find((file) => file.size > 10 * 1024 * 1024);
+    if (oversizedFile) {
+      setFileUploadError(`${oversizedFile.name} exceeds the 10 MB per-file limit.`);
       return;
     }
 
-    setSelectedFile(file);
+    if (attachedFiles.length + selectedFiles.length + files.length > 10) {
+      setFileUploadError('A maximum of 10 files may be attached to one submission.');
+      return;
+    }
+
+    setSelectedFiles((current) => [...current, ...files]);
     setFileUploadError(null);
   };
 
   const handleFileUpload = async () => {
-    if (!selectedFile) return;
+    if (selectedFiles.length === 0) return;
 
     setIsUploadingFile(true);
     setFileUploadError(null);
     setUploadSuccess(null);
 
-    const formData = new FormData();
-    formData.append('file', selectedFile);
+    let uploadedCount = 0;
+    for (const file of selectedFiles) {
+      const formData = new FormData();
+      formData.append('file', file);
+      logForensicEvent(trackerRef.current?.logFileUploadStarted(file.name, file.size));
 
-    logForensicEvent(trackerRef.current?.logFileUploadStarted(selectedFile.name, selectedFile.size));
+      try {
+        const response = await axios.post('/seb/submission/upload', formData, {
+          headers: { 'Content-Type': 'multipart/form-data', ...authHeaders },
+          withCredentials: true,
+        });
+        const attachment = response.data.attachment;
+        if (!attachment?.id || !attachment.fileName) {
+          throw new Error('The server did not confirm the uploaded file.');
+        }
 
-    try {
-      const response = await axios.post('/seb/submission/upload', formData, {
-        headers: { 'Content-Type': 'multipart/form-data', ...authHeaders },
-        withCredentials: true,
-      });
-
-      const uploadedName = response.data.fileName || response.data.submission?.submissionFileName || selectedFile.name;
-      const uploadedId = response.data.fileId || response.data.submission?.submissionFileId;
-      setUploadSuccess(`Uploaded ${uploadedName}`);
-      setSubmission((prev) => prev ? {
-        ...prev,
-        submissionFileId: uploadedId,
-        submissionFileName: uploadedName,
-      } : null);
-
-      // Log file attachment in forensics
-      logForensicEvent(trackerRef.current?.logFileAttach(uploadedName, selectedFile.size));
-
-      setSelectedFile(null);
-    } catch (err: any) {
-      setFileUploadError(err.response?.data?.error || 'Failed to upload file.');
-    } finally {
-      setIsUploadingFile(false);
+        setSubmission(response.data.submission);
+        setSelectedFiles((current) => current.filter((pending) => pending !== file));
+        setUploadSuccess(`Uploaded ${file.name}`);
+        logForensicEvent(trackerRef.current?.logFileAttach(file.name, file.size));
+        uploadedCount += 1;
+      } catch (err: any) {
+        const message = err.response?.data?.error || err.message || 'Failed to upload file.';
+        setFileUploadError(
+          uploadedCount > 0
+            ? `Uploaded ${uploadedCount} file(s). ${file.name} failed: ${message}`
+            : `${file.name}: ${message}`,
+        );
+        break;
+      }
     }
+
+    setIsUploadingFile(false);
   };
 
   // Track permitted application switches or window blurs
@@ -734,13 +752,13 @@ export function ExamRoom() {
                 id="ribbon-solution-file"
                 type="file"
                 accept=".pdf,.txt,.html,.htm,.sql,.csv,.doc,.docx,.xlsx,.ppt,.pptx,.png,.jpg,.jpeg,.zip"
+                multiple
                 onChange={handleFileSelect}
-                disabled={!examActive || isUploadingFile}
+                disabled={!examActive || isUploadingFile || attachedFiles.length + selectedFiles.length >= 10}
                 style={{ display: 'none' }}
               />
 
-              {/* State 1: File chosen, awaiting upload */}
-              {selectedFile ? (
+              {selectedFiles.length > 0 ? (
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
                   <span
                     style={{
@@ -756,9 +774,9 @@ export function ExamRoom() {
                       textOverflow: 'ellipsis',
                       whiteSpace: 'nowrap',
                     }}
-                    title={selectedFile.name}
+                    title={selectedFiles.map((file) => file.name).join(', ')}
                   >
-                    {selectedFile.name}
+                    {selectedFiles.length} file{selectedFiles.length === 1 ? '' : 's'} selected
                   </span>
                   <button
                     type="button"
@@ -768,48 +786,47 @@ export function ExamRoom() {
                     style={{ padding: '0.28rem 0.75rem', fontSize: '0.75rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
                   >
                     <IconUpload size={12} />
-                    {isUploadingFile ? 'Uploading...' : 'Confirm Upload'}
+                    {isUploadingFile ? 'Uploading...' : 'Upload files'}
                   </button>
                   <button
                     type="button"
-                    onClick={() => { setSelectedFile(null); setFileUploadError(null); }}
+                    onClick={() => { setSelectedFiles([]); setFileUploadError(null); }}
                     disabled={isUploadingFile}
-                    aria-label="Cancel selection"
+                    aria-label="Clear selected files"
                     style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-text-muted)', padding: '0.2rem' }}
                   >
                     <IconX size={14} />
                   </button>
                 </div>
-              ) : submission?.submissionFileName ? (
-                /* State 2: File successfully uploaded */
+              ) : attachedFiles.length > 0 ? (
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                   <div className="ribbon-upload-success-chip">
                     <IconCheck size={13} strokeWidth={2.5} style={{ color: '#059669' }} />
-                    <span>Attached: <strong>{submission.submissionFileName}</strong></span>
+                    <span>{attachedFiles.length}/10 file{attachedFiles.length === 1 ? '' : 's'} attached</span>
                   </div>
                   <label
                     htmlFor="ribbon-solution-file"
+                    aria-disabled={attachedFiles.length >= 10}
                     style={{
-                      cursor: 'pointer',
+                      cursor: attachedFiles.length >= 10 ? 'not-allowed' : 'pointer',
                       fontSize: '0.73rem',
                       fontWeight: 600,
                       color: 'var(--color-primary)',
                       textDecoration: 'underline',
                     }}
                   >
-                    Change
+                    Add more
                   </label>
                 </div>
               ) : (
-                /* State 3: Ready to attach */
                 <label
                   htmlFor="ribbon-solution-file"
                   className="ribbon-upload-btn"
-                  title="Attach practical project, code, or spreadsheet"
+                  title="Attach up to 10 solution files, including a ZIP archive"
                 >
                   <IconUpload size={13} />
-                  <span>Attach Solution File</span>
-                  <span style={{ fontSize: '0.68rem', opacity: 0.8, fontWeight: 500 }}>(e.g. .py, .docx, .zip)</span>
+                  <span>Attach solution files</span>
+                  <span style={{ fontSize: '0.68rem', opacity: 0.8, fontWeight: 500 }}>(10 MB each, ZIP supported)</span>
                 </label>
               )}
 
@@ -924,40 +941,55 @@ export function ExamRoom() {
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.35rem' }}>
                   <span style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--color-navy)', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
                     <IconUpload size={13} style={{ color: 'var(--color-primary)' }} />
-                    Solution Attachment
+                    Solution Files ({attachedFiles.length}/10)
                   </span>
-                  {submission?.submissionFileName && (
+                  {attachedFiles.length > 0 && (
                     <span className="status-pill status-pill--info" style={{ fontSize: '0.65rem' }}>Attached</span>
                   )}
                 </div>
-                {submission?.submissionFileName && (
-                  <div style={{ fontSize: '0.74rem', color: 'var(--color-text-muted)', marginBottom: '0.35rem' }}>
-                    Current: <strong style={{ color: 'var(--color-navy)' }}>{submission.submissionFileName}</strong>
-                  </div>
+                {attachedFiles.length > 0 && (
+                  <ul style={{ margin: '0 0 0.5rem', paddingLeft: '1.2rem', color: 'var(--color-text-muted)', fontSize: '0.74rem' }}>
+                    {attachedFiles.map((file) => <li key={file.id}>{file.fileName}</li>)}
+                  </ul>
                 )}
                 <input
                   type="file"
+                  multiple
                   accept=".pdf,.txt,.html,.htm,.sql,.csv,.doc,.docx,.xlsx,.ppt,.pptx,.png,.jpg,.jpeg,.zip"
                   onChange={handleFileSelect}
-                  disabled={!examActive || isUploadingFile}
+                  disabled={!examActive || isUploadingFile || attachedFiles.length + selectedFiles.length >= 10}
                   className="form-input"
                   style={{ fontSize: '0.75rem', padding: '0.35rem 0.5rem', background: '#fff' }}
                 />
-                {selectedFile && (
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '0.4rem', gap: '0.5rem' }}>
+                <p style={{ margin: '0.3rem 0 0', color: 'var(--color-text-muted)', fontSize: '0.7rem' }}>
+                  Up to 10 files, 10 MB each. ZIP archives are accepted and kept intact.
+                </p>
+                {selectedFiles.map((file, index) => (
+                  <div key={`${file.name}-${file.lastModified}-${index}`} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '0.35rem', gap: '0.5rem' }}>
                     <span style={{ fontSize: '0.74rem', color: 'var(--color-text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                      {selectedFile.name}
+                      {file.name}
                     </span>
                     <button
                       type="button"
-                      onClick={handleFileUpload}
+                      onClick={() => setSelectedFiles((current) => current.filter((pending) => pending !== file))}
                       disabled={isUploadingFile}
-                      className="button button--primary"
-                      style={{ padding: '0.28rem 0.7rem', fontSize: '0.74rem' }}
+                      className="button button--outline"
+                      style={{ padding: '0.2rem 0.5rem', fontSize: '0.7rem' }}
                     >
-                      {isUploadingFile ? 'Uploading...' : 'Upload'}
+                      Remove
                     </button>
                   </div>
+                ))}
+                {selectedFiles.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleFileUpload}
+                    disabled={isUploadingFile}
+                    className="button button--primary"
+                    style={{ marginTop: '0.45rem', padding: '0.35rem 0.75rem', fontSize: '0.74rem' }}
+                  >
+                    {isUploadingFile ? 'Uploading files…' : `Upload ${selectedFiles.length} selected`}
+                  </button>
                 )}
                 {fileUploadError && (
                   <p style={{ margin: '0.35rem 0 0', color: 'var(--color-danger)', fontSize: '0.74rem' }}>{fileUploadError}</p>

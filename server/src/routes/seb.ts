@@ -8,10 +8,31 @@ import { getExamByToken, processSEBJoin } from '../services/sebService';
 import { examJoinSchema, saveAnswersSchema } from '../utils/validators';
 import { createExamJoinRequest, getExamJoinRequestStatus } from '../services/examJoinService';
 import { assertExamAcceptingSubmissions, getExamById, getQuestions } from '../services/examService';
-import { getSubmissionById, saveAnswers, finalSubmit, saveSubmissionFile } from '../services/submissionService';
+import {
+  getSubmissionById,
+  getSubmissionFiles,
+  getSubmissionWithFiles,
+  reserveSubmissionFileSlot,
+  releaseSubmissionFileSlot,
+  saveAnswers,
+  finalSubmit,
+  saveSubmissionFile,
+} from '../services/submissionService';
 import { getUserProfile } from '../services/authService';
-import { getDriveCredentialsFromUser, uploadPdfToDrive, getPdfStreamFromDrive } from '../services/driveService';
-import { isFileExtensionAllowed, isFileTypeAllowed, MAX_SUBMISSION_FILE_SIZE_MB } from '../utils/fileTypes';
+import {
+  deletePdfFromDrive,
+  getDriveCredentialsFromUser,
+  uploadPdfToDrive,
+  getPdfStreamFromDrive,
+} from '../services/driveService';
+import {
+  containsExecutableZipEntry,
+  isExecutableContent,
+  isFileExtensionAllowed,
+  isFileTypeAllowed,
+  MAX_SUBMISSION_FILE_SIZE_MB,
+  MAX_SUBMISSION_FILES,
+} from '../utils/fileTypes';
 import { env } from '../config/env';
 import { getCookieOptions } from '../utils/cookieOptions';
 
@@ -19,6 +40,11 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: MAX_SUBMISSION_FILE_SIZE_MB * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
+    if (!isFileExtensionAllowed(file.originalname)) {
+      cb(new Error(`File extension not allowed: ${file.originalname}`));
+      return;
+    }
+
     if (!isFileTypeAllowed(file.mimetype)) {
       cb(new Error('This file type is not allowed for security reasons'));
       return;
@@ -182,7 +208,7 @@ router.get(
   sebGuard,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const sub = await getSubmissionById(req.examSession!.submissionId);
+      const sub = await getSubmissionWithFiles(req.examSession!.submissionId);
       res.json({ submission: sub });
     } catch (err) {
       next(err);
@@ -247,15 +273,37 @@ router.post(
         return;
       }
 
-      const fileId = await uploadPdfToDrive(req.file.buffer, req.file.originalname, req.file.mimetype, creds);
+      if (isExecutableContent(req.file.buffer)) {
+        res.status(400).json({ error: 'Executable files cannot be submitted.' });
+        return;
+      }
+      if (
+        path.extname(req.file.originalname).toLowerCase() === '.zip'
+        && containsExecutableZipEntry(req.file.buffer)
+      ) {
+        res.status(400).json({
+          error: 'This ZIP is invalid, uses an unsupported format, or contains an executable or script file that cannot be submitted.',
+        });
+        return;
+      }
 
-      const updated = await saveSubmissionFile(
-        submissionId,
-        fileId,
-        req.file.originalname,
-        req.file.mimetype,
-        req.file.size,
-      );
+      await reserveSubmissionFileSlot(submissionId);
+      let fileId: string | null = null;
+      let attachment;
+      try {
+        fileId = await uploadPdfToDrive(req.file.buffer, req.file.originalname, req.file.mimetype, creds);
+        attachment = await saveSubmissionFile(
+          submissionId,
+          fileId,
+          req.file.originalname,
+          req.file.mimetype,
+          req.file.size,
+        );
+      } catch (err) {
+        if (fileId) await deletePdfFromDrive(fileId, creds);
+        await releaseSubmissionFileSlot(submissionId);
+        throw err;
+      }
 
       console.info('[seb submission file upload] success', {
         examId: req.examSession!.examId,
@@ -265,9 +313,11 @@ router.post(
       });
 
       res.json({
-        submission: updated,
-        fileId: updated.submissionFileId,
-        fileName: updated.submissionFileName,
+        submission: await getSubmissionWithFiles(submissionId),
+        attachment,
+        fileId,
+        fileName: attachment.fileName,
+        maxFiles: MAX_SUBMISSION_FILES,
       });
     } catch (err: any) {
       console.error('[seb submission file upload] error', err);
