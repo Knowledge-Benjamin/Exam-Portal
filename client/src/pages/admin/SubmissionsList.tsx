@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useParams } from 'react-router-dom';
 import DOMPurify from 'dompurify';
+import { zipSync } from 'fflate';
 import { api } from '../../api';
 import type { Exam, Submission, Question } from '../../types';
 import { formatDate } from '../../utils/formatters';
@@ -54,6 +55,7 @@ export function SubmissionsList() {
   const [joinRequests, setJoinRequests] = useState<ExamJoinRequest[]>([]);
   const [joinRequestError, setJoinRequestError] = useState('');
   const [processingJoinRequestId, setProcessingJoinRequestId] = useState<string | null>(null);
+  const [packagingSubmissionId, setPackagingSubmissionId] = useState<string | null>(null);
 
   // Track real-time submission status (active, left, submitted)
   const submissionStatusMap = useSubmissionStatus(id);
@@ -118,29 +120,7 @@ export function SubmissionsList() {
     }
   };
 
-  const handleDownloadFile = async (sub: Submission) => {
-    try {
-      const response = await api.get(`/submissions/file/${sub.id}`, {
-        responseType: 'blob',
-      });
-
-      const blob = response.data;
-      const url = URL.createObjectURL(blob);
-      const fileName = `${sub.studentName}_${sub.submissionFileName ?? 'submission'}`;
-      const link = document.createElement('a');
-      link.href = url;
-      link.setAttribute('download', fileName);
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
-    } catch (err: any) {
-      const message = err?.error || err?.message || 'Unable to download file. Please try again.';
-      alert(message);
-    }
-  };
-
-  const handleDownloadPdf = async (sub: Submission) => {
+  const handleDownloadPdf = async (sub: Submission, includeUploadedFile = false) => {
     const html2pdf = (await import('html2pdf.js')).default;
     const isFreeform = !!sub.answers?.freeform;
     let contentHtml = '';
@@ -148,6 +128,17 @@ export function SubmissionsList() {
     const scheduledDate = examDate && !Number.isNaN(examDate.getTime())
       ? examDate.toLocaleDateString(undefined, { day: '2-digit', month: 'long', year: 'numeric' })
       : '—';
+    const submittedAt = sub.submittedAt ? new Date(sub.submittedAt) : null;
+    const submissionTime = submittedAt && !Number.isNaN(submittedAt.getTime())
+      ? submittedAt.toLocaleString(undefined, {
+        day: '2-digit',
+        month: 'long',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      })
+      : 'Not submitted';
     const assessmentLabel = exam?.assessmentType === 'coursework'
       ? 'Coursework'
       : exam?.assessmentType === 'final_exam'
@@ -189,6 +180,7 @@ export function SubmissionsList() {
               <span><strong>Course</strong> ${escapeHtml(exam?.erpCourseCode || '—')}</span>
               <span><strong>Date</strong> ${scheduledDate}</span>
               <span><strong>Duration</strong> ${exam?.durationMinutes ?? '—'} minutes</span>
+              <span><strong>Submission time</strong> ${escapeHtml(submissionTime)}</span>
             </div>
           </div>
           <div class="answer-pdf-candidate">
@@ -369,11 +361,54 @@ export function SubmissionsList() {
         pdf.text(`Page ${page} of ${pageCount}`, pageWidth - 16, pageHeight - 9, { align: 'right' });
       }
 
-      await pdfWorker.save();
+      if (includeUploadedFile && sub.submissionFileId) {
+        const [pdfBlob, uploadedFile] = await Promise.all([
+          pdfWorker.output('blob') as Promise<Blob>,
+          api.get(`/submissions/file/${sub.id}`, { responseType: 'arraybuffer' }),
+        ]);
+        const safeStudentName = (sub.studentName || 'candidate')
+          .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+          .trim()
+          .replace(/\s+/g, '_')
+          .slice(0, 100);
+        const uploadedFileName = (sub.submissionFileName || 'uploaded-submission')
+          .split(/[\\/]/)
+          .pop()!
+          .replace(/[<>:"|?*\x00-\x1f]/g, '_')
+          .slice(0, 180);
+        const safeRegNumber = (sub.studentRegNumber || 'registration')
+          .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+          .slice(0, 100);
+        const folderName = `${safeStudentName}_${safeRegNumber}`;
+        const archive = zipSync({
+          [`${folderName}/Answer_Booklet.pdf`]: new Uint8Array(await pdfBlob.arrayBuffer()),
+          [`${folderName}/${uploadedFileName || 'uploaded-submission'}`]: new Uint8Array(uploadedFile.data),
+        });
+        const archiveBlob = new Blob([archive], { type: 'application/zip' });
+        const archiveUrl = URL.createObjectURL(archiveBlob);
+        const link = document.createElement('a');
+        link.href = archiveUrl;
+        link.download = `${folderName}_submission.zip`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        window.setTimeout(() => URL.revokeObjectURL(archiveUrl), 1000);
+      } else {
+        await pdfWorker.save();
+      }
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Failed to generate the answer-sheet PDF.');
     } finally {
       document.head.removeChild(style);
+    }
+  };
+
+  const handleDownloadPackage = async (sub: Submission) => {
+    setPackagingSubmissionId(sub.id);
+    try {
+      await handleDownloadPdf(sub, true);
+    } finally {
+      setPackagingSubmissionId(null);
     }
   };
 
@@ -542,13 +577,14 @@ export function SubmissionsList() {
                         {sub.submissionFileId && (
                           <button
                             type="button"
-                            onClick={(e) => { e.stopPropagation(); handleDownloadFile(sub); }}
-                            title="Download uploaded file"
+                            onClick={(e) => { e.stopPropagation(); handleDownloadPackage(sub); }}
+                            disabled={packagingSubmissionId !== null}
+                            title="Download answer booklet and uploaded file together"
                             className="button button--outline button--sm"
                             style={{ marginRight: '0.5rem' }}
                           >
                             <svg style={{ width: '1rem', height: '1rem' }} fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
-                            File
+                            {packagingSubmissionId === sub.id ? 'Preparing ZIP…' : 'Download ZIP'}
                           </button>
                         )}
                         <button
@@ -592,11 +628,12 @@ export function SubmissionsList() {
                   {selectedSubmission.submissionFileId && (
                     <button
                       type="button"
-                      onClick={() => handleDownloadFile(selectedSubmission)}
+                      onClick={() => handleDownloadPackage(selectedSubmission)}
+                      disabled={packagingSubmissionId !== null}
                       className="button button--outline button--sm"
                     >
                       <svg style={{ width: '1rem', height: '1rem' }} fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
-                      Download File
+                      {packagingSubmissionId === selectedSubmission.id ? 'Preparing ZIP…' : 'Download ZIP'}
                     </button>
                   )}
                   <button

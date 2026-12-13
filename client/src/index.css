@@ -994,7 +994,7 @@ tbody tr:hover td { background: #f8faff; }
 /* ═══════════════════════════════════════════════════════
    EXAM ROOM (student taking exam)
 ═══════════════════════════════════════════════════════ */
-.exam-room-shell { min-height: 100vh; background: var(--color-bg); display: flex; flex-direction: column; }
+.exam-room-shell { height: 100vh; height: 100dvh; overflow: hidden; background: var(--color-bg); display: flex; flex-direction: column; }
 
 .exam-room-topbar,
 .exam-room-header {
@@ -1113,19 +1113,19 @@ tbody tr:hover td { background: #f8faff; }
   font-weight: 600;
 }
 
-.exam-room-body { display: flex; flex: 1; min-height: 0; }
+.exam-room-body { display: flex; flex: 1; min-height: 0; overflow: hidden; }
 
 .exam-room-sidebar {
   /* width is now controlled via inline style (splitPct %) */
-  min-width: 0; max-width: none;
+  min-width: 0; max-width: none; overflow: hidden;
   background: var(--color-surface); border-right: 1px solid var(--color-border);
-  display: flex; flex-direction: column; overflow-y: auto;
+  display: flex; flex-direction: column;
 }
 .exam-room-sidebar-inner { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .exam-room-sidebar-title { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--color-text-muted); padding: 0 0.35rem; }
 
 .exam-room-list-wrapper {
-  flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 0.35rem; padding: 0.75rem;
+  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 0.35rem; padding: 0.75rem;
 }
 .exam-room-question-button {
   display: flex; align-items: center; gap: 0.75rem; padding: 0.7rem 0.85rem;
@@ -1160,8 +1160,8 @@ tbody tr:hover td { background: #f8faff; }
 
 .exam-room-autosave { font-size: 0.75rem; color: var(--color-text-muted); display: flex; align-items: center; gap: 0.4rem; margin-top: auto; padding: 0 0.35rem; }
 
-.exam-room-content { flex: 1; min-width: 0; padding: clamp(0.75rem, 1.5vw, 1.5rem); overflow-y: auto; display: flex; flex-direction: column; }
-.exam-room-content-inner { flex: 1; display: flex; flex-direction: column; }
+.exam-room-content { flex: 1; min-width: 0; min-height: 0; padding: clamp(0.75rem, 1.5vw, 1.5rem); overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; }
+.exam-room-content-inner { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .exam-room-content-inner > div { flex: 1; }
 
 /* ── Resizable split-pane divider ───────────────────────────────────── */
@@ -1176,6 +1176,8 @@ tbody tr:hover td { background: #f8faff; }
   transition: background 0.15s ease;
   position: relative;
   z-index: 10;
+  touch-action: none;
+  user-select: none;
 }
 .exam-room-divider:hover,
 .exam-room-divider:active {

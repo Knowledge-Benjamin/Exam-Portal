@@ -65,35 +65,48 @@ export function ExamRoom() {
 
   // ── Split-pane resize state ──────────────────────────────────────────────
   const [splitPct, setSplitPct] = useState(50); // percentage for left pane
-  const isDragging = useRef(false);
+  const activePointerId = useRef<number | null>(null);
   const splitContainerRef = useRef<HTMLElement>(null);
+  const leftPaneWidth = `calc(${splitPct}% - ${splitPct * 0.06}px)`;
 
-  const onDividerMouseDown = (e: React.MouseEvent) => {
+  const onDividerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
     e.preventDefault();
-    isDragging.current = true;
+    activePointerId.current = e.pointerId;
+    e.currentTarget.setPointerCapture(e.pointerId);
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
   };
 
-  useEffect(() => {
-    const onMouseMove = (e: MouseEvent) => {
-      if (!isDragging.current || !splitContainerRef.current) return;
-      const rect = splitContainerRef.current.getBoundingClientRect();
-      const newPct = ((e.clientX - rect.left) / rect.width) * 100;
-      setSplitPct(clamp(newPct, 20, 80));
-    };
-    const onMouseUp = () => {
-      if (!isDragging.current) return;
-      isDragging.current = false;
+  const onDividerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (activePointerId.current !== e.pointerId || !splitContainerRef.current) return;
+    const rect = splitContainerRef.current.getBoundingClientRect();
+    const dividerWidth = e.currentTarget.getBoundingClientRect().width;
+    const availableWidth = rect.width - dividerWidth;
+    const minPaneWidth = Math.min(280, availableWidth / 3);
+    const leftWidth = clamp(
+      e.clientX - rect.left,
+      minPaneWidth,
+      availableWidth - minPaneWidth,
+    );
+    setSplitPct((leftWidth / availableWidth) * 100);
+  };
+
+  const onDividerPointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (activePointerId.current !== e.pointerId) return;
+    activePointerId.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    document.body.style.cursor = '';
+    document.body.style.userSelect = '';
+  };
+
+  useEffect(() => () => {
+    if (activePointerId.current !== null) {
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
-    };
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
-    return () => {
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
-    };
+    }
   }, []);
 
   const examActive = !isLoading && !!exam && !submission?.isFinal;
@@ -666,7 +679,7 @@ export function ExamRoom() {
           <div className="exam-room-timer">
             <span className="exam-room-timer-label">Time Remaining</span>
             <span className={remainingSeconds !== null && remainingSeconds < 300 ? 'exam-room-timer-value exam-room-timer-value--danger' : 'exam-room-timer-value'}>
-              {remainingSeconds !== null ? formatCountdown(remainingSeconds) : '--:--'}
+              {remainingSeconds !== null ? formatCountdown(remainingSeconds) : '--:--:--'}
             </span>
           </div>
 
@@ -816,7 +829,7 @@ export function ExamRoom() {
         {/* Left pane: Question List or PDF Viewer */}
         <section
           className="exam-room-sidebar"
-          style={{ width: `${splitPct}%`, minWidth: 0, maxWidth: 'none' }}
+          style={{ width: leftPaneWidth, flex: `0 0 ${leftPaneWidth}`, minWidth: 0, maxWidth: 'none' }}
           onCopy={(e) => e.preventDefault()}
           onCut={(e) => e.preventDefault()}
           onContextMenu={(e) => e.preventDefault()}
@@ -953,8 +966,29 @@ export function ExamRoom() {
         {/* Drag handle divider */}
         <div
           className="exam-room-divider"
-          onMouseDown={onDividerMouseDown}
+          onPointerDown={onDividerPointerDown}
+          onPointerMove={onDividerPointerMove}
+          onPointerUp={onDividerPointerEnd}
+          onPointerCancel={onDividerPointerEnd}
           title="Drag to resize panels"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize question and answer panels"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+            e.preventDefault();
+            const rect = splitContainerRef.current?.getBoundingClientRect();
+            if (!rect) return;
+            const availableWidth = rect.width - e.currentTarget.getBoundingClientRect().width;
+            const minPaneWidth = Math.min(280, availableWidth / 3);
+            const leftWidth = clamp(
+              (splitPct / 100) * availableWidth + (e.key === 'ArrowLeft' ? -24 : 24),
+              minPaneWidth,
+              availableWidth - minPaneWidth,
+            );
+            setSplitPct((leftWidth / availableWidth) * 100);
+          }}
         >
           <div className="exam-room-divider-grip" />
         </div>
