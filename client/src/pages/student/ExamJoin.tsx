@@ -8,6 +8,13 @@ type PendingJoinRequest = {
   requestId: string;
   requestToken: string;
   isRejoin: boolean;
+  studentName?: string;
+  studentRegNumber?: string;
+};
+
+type RestoredJoinRequest = {
+  request: PendingJoinRequest;
+  wasApproved: boolean;
 };
 
 export function ExamJoin() {
@@ -22,6 +29,7 @@ export function ExamJoin() {
   const [studentName, setStudentName] = useState('');
   const [studentRegNumber, setStudentRegNumber] = useState('');
   const [pendingJoin, setPendingJoin] = useState<PendingJoinRequest | null>(null);
+  const [restoredJoinRequest, setRestoredJoinRequest] = useState<RestoredJoinRequest | null>(null);
   const [verified, setVerified] = useState<{
     studentName: string;
     studentRegNumber: string;
@@ -47,9 +55,9 @@ export function ExamJoin() {
       try {
         const request = JSON.parse(savedRequest) as PendingJoinRequest;
         if (request.requestId && request.requestToken) {
-          setPendingJoin({
-            ...request,
-            isRejoin: Boolean(request.isRejoin || savedCredential),
+          setRestoredJoinRequest({
+            request: { ...request, isRejoin: Boolean(request.isRejoin || savedCredential) },
+            wasApproved: Boolean(savedCredential),
           });
           setJoinMode('manual');
         } else {
@@ -83,7 +91,11 @@ export function ExamJoin() {
         const res = await axios.get(
           `/seb/join/${token}/requests/${pendingJoin.requestId}`,
           {
-            headers: { 'x-join-request-token': pendingJoin.requestToken },
+            headers: {
+              'x-join-request-token': pendingJoin.requestToken,
+              'x-join-student-name': pendingJoin.studentName,
+              'x-join-student-reg-number': pendingJoin.studentRegNumber,
+            },
             withCredentials: true,
           },
         );
@@ -136,7 +148,24 @@ export function ExamJoin() {
         } else {
           setRequestCheckError('');
         }
-      } catch {
+      } catch (err: unknown) {
+        if (
+          axios.isAxiosError(err)
+          && err.response?.status === 403
+          && typeof err.response.data?.error === 'string'
+          && err.response.data.error.includes('do not match this join request')
+        ) {
+          try {
+            localStorage.removeItem(`exam_join_credential_${token}`);
+            localStorage.removeItem(`exam_join_request_${token}`);
+            sessionStorage.removeItem(`exam_join_request_${token}`);
+          } catch {
+            setRequestCheckError('Could not clear the saved request. Clear this browser storage before trying again.');
+          }
+          setPendingJoin(null);
+          setError('The entered details do not match the saved request. Check the candidate details, then request staff approval again.');
+          return;
+        }
         setRequestCheckError('Unable to check approval right now. Keep this page open while you wait.');
       }
     };
@@ -224,31 +253,42 @@ export function ExamJoin() {
     setError('');
     setRequestCheckError('');
     try {
+      const { data: approvalMode } = await axios.get(
+        `/seb/join/${token}/approval-mode`,
+        { withCredentials: true },
+      );
+      if (approvalMode.approvalRequired !== true) {
+        throw new Error('The exam server did not confirm staff approval is required.');
+      }
+
+      if (restoredJoinRequest) {
+        setPendingJoin({
+          ...restoredJoinRequest.request,
+          studentName: studentName.trim(),
+          studentRegNumber: studentRegNumber.trim(),
+        });
+        setRestoredJoinRequest(null);
+        return;
+      }
+
       const res = await axios.post(
         `/seb/join/${token}`,
         { studentName: studentName.trim(), studentRegNumber: studentRegNumber.trim() },
         { withCredentials: true },
       );
       if (res.data.examToken) {
-        try {
-          sessionStorage.setItem(`exam_token_${res.data.examId}`, res.data.examToken);
-          sessionStorage.setItem('current_exam_token', res.data.examToken);
-        } catch {
-          setRequestCheckError('Could not save this session locally. Keep this page open until your exam is loaded.');
-        }
-        setVerified({
-          studentName: res.data.studentName,
-          studentRegNumber: res.data.studentRegNumber,
-        });
-        setTimeout(() => {
-          navigate(`/exam/${res.data.examId}`, { state: { examToken: res.data.examToken } });
-        }, 1200);
+        setError('The exam server tried to grant access without staff approval. No exam was opened. Contact the supervisor to update the exam server.');
         return;
+      }
+      if (!res.data.requestId || !res.data.requestToken) {
+        throw new Error('The exam server returned an invalid approval request. Contact the supervisor.');
       }
       const request: PendingJoinRequest = {
         requestId: res.data.requestId,
         requestToken: res.data.requestToken,
         isRejoin: Boolean(res.data.isRejoin),
+        studentName: studentName.trim(),
+        studentRegNumber: studentRegNumber.trim(),
       };
       setPendingJoin(request);
       try {
@@ -257,8 +297,16 @@ export function ExamJoin() {
       } catch {
         setRequestCheckError('Keep this page open while you wait; this request could not be saved for recovery after closing the browser.');
       }
-    } catch (err: any) {
-      setError(err.response?.data?.error || err.response?.data?.message || 'Unable to request exam access.');
+    } catch (err: unknown) {
+      if (axios.isAxiosError(err) && err.response?.status === 404) {
+        setError('The exam server does not support staff-approved entry yet. No access request was submitted. Contact the supervisor to update the exam server.');
+      } else if (axios.isAxiosError(err)) {
+        setError(err.response?.data?.error || err.response?.data?.message || 'Unable to request exam access.');
+      } else if (err instanceof Error) {
+        setError(err.message);
+      } else {
+        setError('Unable to request exam access.');
+      }
     } finally {
       setIsLoading(false);
     }
@@ -285,6 +333,10 @@ export function ExamJoin() {
             </svg>
             <span>{error}</span>
           </div>
+        )}
+
+        {requestCheckError && !pendingJoin && (
+          <p role="status" style={{ color: 'var(--color-text-muted)', fontSize: '0.8rem' }}>{requestCheckError}</p>
         )}
 
         {verified ? (
@@ -375,6 +427,12 @@ export function ExamJoin() {
               </>
             ) : (
               <form onSubmit={handleJoinManual}>
+                {restoredJoinRequest && (
+                  <p role="status" style={{ color: 'var(--color-text-muted)', fontSize: '0.85rem', lineHeight: 1.6 }}>
+                    A {restoredJoinRequest.wasApproved ? 'previously approved attempt' : 'saved access request'} is available on this browser.
+                    Enter the same candidate name and registration number, then continue to check its status.
+                  </p>
+                )}
                 <label style={{ display: 'block', marginBottom: '0.9rem', color: 'var(--color-text-muted)', fontSize: '0.85rem' }}>
                   Full name
                   <input
@@ -402,7 +460,11 @@ export function ExamJoin() {
                   />
                 </label>
                 <button type="submit" className="exam-auth-submit" disabled={isLoading}>
-                  {isLoading ? 'Requesting approval…' : 'Request staff approval'}
+                  {isLoading
+                    ? (restoredJoinRequest ? 'Checking saved request…' : 'Requesting approval…')
+                    : restoredJoinRequest
+                      ? (restoredJoinRequest.wasApproved ? 'Resume approved attempt' : 'Check saved request')
+                      : 'Request staff approval'}
                 </button>
                 <p style={{ marginTop: '1rem', fontSize: '0.8rem', color: 'var(--color-text-muted)', textAlign: 'center' }}>
                   Your supervisor will verify your identification before granting access.

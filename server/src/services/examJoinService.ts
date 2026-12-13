@@ -47,6 +47,8 @@ export async function getExamJoinRequestStatus(
   examId: string,
   requestId: string,
   requestToken: string,
+  studentName: string,
+  studentRegNumber: string,
 ) {
   const [request] = await db
     .select()
@@ -59,6 +61,13 @@ export async function getExamJoinRequestStatus(
     !timingSafeEqual(sha256(requestToken), request.requestTokenHash)
   ) {
     throw new AppError(404, 'Join request not found');
+  }
+
+  if (
+    request.studentName.trim().toLowerCase() !== studentName.trim().toLowerCase() ||
+    request.studentRegNumber.trim().toLowerCase() !== studentRegNumber.trim().toLowerCase()
+  ) {
+    throw new AppError(403, 'The name and registration number do not match this join request.');
   }
 
   if (request.status === 'approved') {

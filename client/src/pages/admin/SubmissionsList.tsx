@@ -54,6 +54,7 @@ export function SubmissionsList() {
   const [isSaving, setIsSaving] = useState(false);
   const [joinRequests, setJoinRequests] = useState<ExamJoinRequest[]>([]);
   const [joinRequestError, setJoinRequestError] = useState('');
+  const [joinRequestsRouteMissing, setJoinRequestsRouteMissing] = useState(false);
   const [processingJoinRequestId, setProcessingJoinRequestId] = useState<string | null>(null);
   const [packagingSubmissionId, setPackagingSubmissionId] = useState<string | null>(null);
 
@@ -65,8 +66,19 @@ export function SubmissionsList() {
       const { data } = await api.get(`/exams/${id}/join-requests`);
       setJoinRequests(data.requests);
       setJoinRequestError('');
-    } catch {
-      setJoinRequestError('Unable to load candidate join requests.');
+    } catch (err: unknown) {
+      const message = typeof err === 'object' && err !== null && 'error' in err && typeof err.error === 'string'
+        ? err.error
+        : typeof err === 'object' && err !== null && 'message' in err && typeof err.message === 'string'
+          ? err.message
+          : 'Unable to load candidate join requests.';
+      const routeMissing = typeof message === 'string'
+        && message.includes('Route GET')
+        && message.includes('/join-requests');
+      setJoinRequestsRouteMissing(routeMissing);
+      setJoinRequestError(routeMissing
+        ? 'The exam server is outdated: its candidate approval endpoint is missing. Ask the administrator to redeploy the latest server before using manual approval.'
+        : `Unable to load candidate join requests: ${message}`);
     }
   };
 
@@ -76,9 +88,11 @@ export function SubmissionsList() {
 
   useEffect(() => {
     fetchJoinRequests();
-    const interval = window.setInterval(fetchJoinRequests, 5000);
+    const interval = window.setInterval(() => {
+      if (!joinRequestsRouteMissing) void fetchJoinRequests();
+    }, 5000);
     return () => window.clearInterval(interval);
-  }, [id]);
+  }, [id, joinRequestsRouteMissing]);
 
   const fetchData = async () => {
     try {
@@ -498,7 +512,19 @@ export function SubmissionsList() {
           <span className="status-pill status-pill--idle">{joinRequests.length} pending</span>
         </div>
         {joinRequestError && (
-          <div className="panel-card panel-card--danger" role="alert">{joinRequestError}</div>
+          <>
+            <div className="panel-card panel-card--danger" role="alert">{joinRequestError}</div>
+            <button
+              type="button"
+              className="button button--outline"
+              onClick={() => {
+                setJoinRequestsRouteMissing(false);
+                void fetchJoinRequests();
+              }}
+            >
+              Retry loading requests
+            </button>
+          </>
         )}
         {joinRequests.length === 0 ? (
           <p className="submission-placeholder">No candidate access requests.</p>

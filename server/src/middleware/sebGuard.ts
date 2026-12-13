@@ -4,6 +4,7 @@ import { timingSafeEqual } from '../utils/crypto';
 import { getExamById } from '../services/examService';
 import { getExamByToken } from '../services/sebService';
 import { generateConfigKeyHash } from '../utils/sebKey';
+import { createExamSEBConfig } from '../utils/sebConfig';
 import { verifyExamToken } from '../utils/token';
 
 const SEB_BEK_HEADER = 'x-safeexambrowser-requesthash';
@@ -83,12 +84,23 @@ export async function sebGuard(req: Request, res: Response, next: NextFunction):
   // ── Load stored sebConfigKey for this exam ────────────────────────────────────
   let sebConfigKey: string | null = null;
   let examToken: string | null = null;
+  let legacyGeneratedConfigKey: string | null = null;
+  let currentGeneratedConfigKey: string | null = null;
 
   if (examId) {
     try {
       const exam = await getExamById(examId);
       if (exam?.sebConfigKey) sebConfigKey = exam.sebConfigKey.trim().toLowerCase();
-      if (exam?.sebExamToken) examToken = exam.sebExamToken;
+      if (exam?.sebExamToken) {
+        examToken = exam.sebExamToken;
+        const generatedConfig = createExamSEBConfig({
+          gateUrl: `${env.CORS_ORIGIN}/exam-join/${exam.sebExamToken}`,
+          allowFileUpload: exam.allowFileUpload,
+          sebSettings: exam.sebSettings,
+        });
+        legacyGeneratedConfigKey = generatedConfig.legacyConfigKey;
+        currentGeneratedConfigKey = generatedConfig.configKey;
+      }
     } catch { /* ignore */ }
   }
 
@@ -139,12 +151,21 @@ export async function sebGuard(req: Request, res: Response, next: NextFunction):
 
     // Check if any candidate URL matches the received Config Key Hash
     let matchedUrl: string | null = null;
-    for (const url of candidateUrls) {
-      const expected = generateConfigKeyHash(url, sebConfigKey);
-      if (timingSafeEqual(expected, receivedCk)) {
-        matchedUrl = url;
-        break;
+    const acceptedConfigKeys = [sebConfigKey];
+    // Older generated files stored a key that omitted settings present in their plist.
+    if (sebConfigKey === legacyGeneratedConfigKey && currentGeneratedConfigKey) {
+      acceptedConfigKeys.push(currentGeneratedConfigKey);
+    }
+
+    for (const configKey of acceptedConfigKeys) {
+      for (const url of candidateUrls) {
+        const expected = generateConfigKeyHash(url, configKey);
+        if (timingSafeEqual(expected, receivedCk)) {
+          matchedUrl = url;
+          break;
+        }
       }
+      if (matchedUrl) break;
     }
 
     if (matchedUrl) {

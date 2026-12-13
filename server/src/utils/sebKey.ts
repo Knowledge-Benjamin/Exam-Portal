@@ -23,7 +23,7 @@ export function convertToSEBJSON(config: SEBConfigObject): string {
   return stringifySEBJSON(configCopy);
 }
 
-function stringifySEBJSON(value: unknown): string {
+function stringifySEBJSON(value: unknown, legacyEscaping = false): string {
   if (value === null || value === undefined) {
     return 'null';
   }
@@ -37,7 +37,8 @@ function stringifySEBJSON(value: unknown): string {
   }
 
   if (typeof value === 'string') {
-    return JSON.stringify(value);
+    // SEB's canonical Config Key representation preserves string contents verbatim.
+    return legacyEscaping ? JSON.stringify(value) : `"${value}"`;
   }
 
   if (value instanceof Date) {
@@ -49,7 +50,7 @@ function stringifySEBJSON(value: unknown): string {
   }
 
   if (Array.isArray(value)) {
-    const items = value.map((item) => stringifySEBJSON(item));
+    const items = value.map((item) => stringifySEBJSON(item, legacyEscaping));
     return `[${items.join(',')}]`;
   }
 
@@ -84,7 +85,7 @@ function stringifySEBJSON(value: unknown): string {
 
     const pairs = sortedKeys.map((key) => {
       const keyStr = JSON.stringify(key);
-      const valueStr = stringifySEBJSON(obj[key]);
+      const valueStr = stringifySEBJSON(obj[key], legacyEscaping);
       return `${keyStr}:${valueStr}`;
     });
 
@@ -100,6 +101,13 @@ function stringifySEBJSON(value: unknown): string {
  */
 export function generateConfigKey(config: SEBConfigObject): string {
   const sebJSON = convertToSEBJSON(config);
+  return crypto.createHash('sha256').update(sebJSON, 'utf8').digest('hex').toLowerCase();
+}
+
+export function generateLegacyConfigKey(config: SEBConfigObject): string {
+  const configCopy = { ...config };
+  delete configCopy.originatorVersion;
+  const sebJSON = stringifySEBJSON(configCopy, true);
   return crypto.createHash('sha256').update(sebJSON, 'utf8').digest('hex').toLowerCase();
 }
 

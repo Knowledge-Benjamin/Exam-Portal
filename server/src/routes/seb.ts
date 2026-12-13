@@ -336,6 +336,24 @@ router.post(
 
 import { verifyStudentPin } from '../services/erpService';
 
+router.get(
+  '/join/:token/approval-mode',
+  sebLimiter,
+  sebGuard,
+  async (req: Request<{ token: string }>, res: Response, next: NextFunction) => {
+    try {
+      const exam = await getExamByToken(req.params.token);
+      if (!exam) {
+        res.status(404).json({ error: 'Exam not found or link is invalid' });
+        return;
+      }
+      res.json({ approvalRequired: true });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
 router.post(
   '/join/:token',
   sebLimiter,
@@ -386,12 +404,24 @@ router.get(
         res.status(401).json({ error: 'Join request credential is required' });
         return;
       }
+      const studentName = req.get('x-join-student-name');
+      const studentRegNumber = req.get('x-join-student-reg-number');
+      if (!studentName || !studentRegNumber) {
+        res.status(400).json({ error: 'Candidate name and registration number are required to resume a request.' });
+        return;
+      }
       const exam = await getExamByToken(req.params.token);
       if (!exam) {
         res.status(404).json({ error: 'Exam not found or link is invalid' });
         return;
       }
-      const result = await getExamJoinRequestStatus(exam.id, req.params.requestId, requestToken);
+      const result = await getExamJoinRequestStatus(
+        exam.id,
+        req.params.requestId,
+        requestToken,
+        studentName,
+        studentRegNumber,
+      );
       if ('examToken' in result) {
         const cookieOpts = getCookieOptions(req);
         res.cookie('exam_token', result.examToken, {

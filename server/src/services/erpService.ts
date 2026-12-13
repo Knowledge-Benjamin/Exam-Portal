@@ -4,7 +4,7 @@ import { db } from '../db/db';
 import { exams } from '../db/schema';
 import { eq } from 'drizzle-orm';
 import { AppError } from '../middleware/errorHandler';
-import { generateConfigKey } from '../utils/sebKey';
+import { createExamSEBConfig } from '../utils/sebConfig';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -107,7 +107,7 @@ export async function verifyStudentPin(pin: string): Promise<{ studentRegNumber:
  * SEB config files are plist XML files compressed with zlib then base64-encoded
  * with the configFileEncryptionType=0 (unencrypted / password-free) approach.
  *
- * The sebConfigKey is the SHA256 hash of the plist XML content.
+ * The sebConfigKey is the SEB Config Key for the settings written to the plist.
  * We store that hash in the DB so the sebGuard can verify SEB requests later.
  */
 export async function generateAndPushSEBFile(examId: string): Promise<{ sebConfigKey: string; sebFileBase64: string }> {
@@ -117,106 +117,15 @@ export async function generateAndPushSEBFile(examId: string): Promise<{ sebConfi
   if (!exam.sebExamToken) throw new AppError(400, 'Exam token missing — republish the exam first');
 
   const gateUrl = `${env.CORS_ORIGIN}/exam-join/${exam.sebExamToken}`;
-  const s = (exam.sebSettings ?? {}) as Record<string, unknown>;
-
-  // ── Merge teacher overrides on top of secure defaults ──────────────────────
-  const sebConfig: Record<string, unknown> = {
-    startURL: gateUrl,
-    sendBrowserExamKey: true,
-    browserExamKeyAllowedURLFilter: `${new URL(gateUrl).origin}/*`,
-
-    // Display / anti-cheat (teacher can override via sebSettings)
-    allowedDisplays:     s.allowedDisplays     ?? 1,
-    internalDisplayOnly: s.internalDisplayOnly  ?? true,
-
-    // Quit / UI
-    allowQuit:           s.allowQuit           ?? true,
-    quitURLConfirm:      s.quitURLConfirm      ?? true,
-    showTaskBar:         s.showTaskBar         ?? true,
-    taskBarHeight:       s.taskBarHeight       ?? 40,
-    showTime:            s.showTime            ?? true,
-    showInputLanguage:   s.showInputLanguage   ?? true,
-
-    // Browser behaviour
-    enableBrowserWindowToolbar:  false,
-    allowPreferencesWindow:      false,
-    browserWindowAllowReload:    s.browserWindowAllowReload ?? true,
-    newBrowserWindowAllowReload: true,
-    newBrowserWindowByLinkPolicy: 2,
-    openLinksInSameWindow: false,
-
-    // App switching — teachers with permitted processes must have this enabled
-    allowSwitchToApplications: Array.isArray(s.permittedProcesses) && (s.permittedProcesses as unknown[]).length > 0,
-    allowFlashFullscreen: false,
-
-    // File upload / download permissions inside Safe Exam Browser
-    allowDownUploads: Boolean(exam.allowFileUpload),
-    allowUploads: Boolean(exam.allowFileUpload),
-    allowDownloads: false,
-    chooseFileToUploadPolicy: 0,
-
-    // Language / spelling
-    allowSpellCheck:       s.allowSpellCheck       ?? false,
-    allowDictionaryLookup: s.allowDictionaryLookup ?? false,
-
-    // Session
-    examSessionClearCookiesOnEnd: true,
-    enableJava:    false,
-    enablePlugIns: true,
-
-    // Quit password (empty = no password required)
-    hashedQuitPassword: s.hashedQuitPassword ?? '',
-    cryptoIdentity: '',
-    configFileEncryptionType: 0,
-
-    // URL filtering
-    URLFilterEnable:              s.URLFilterEnable ?? false,
-    URLFilterEnableContentFilter: false,
-  };
-
-  // Permitted processes (external apps like VSCode, Word, etc.)
-  const rawProcesses = Array.isArray(s.permittedProcesses) ? (s.permittedProcesses as Array<{
-    executable: string;
-    path?: string;
-    title?: string;
-    allowUserToChooseApp?: boolean;
-    os?: number;
-    autostart?: boolean;
-    identifier?: string;
-    originalName?: string;
-    allowManualStart?: boolean;
-    iconInTaskbar?: boolean;
-    strongKill?: boolean;
-  }>) : [];
-
-  // Canonicalize permitted processes per official Safe Exam Browser spec
-  // In SEB Windows enum: IntOSX = 0, IntWin = 1.
-  const processes = rawProcesses.map((p) => {
-    const isWindows = p.os === 1 || (p.os === undefined && (!p.executable || p.executable.toLowerCase().endsWith('.exe') || !p.executable.includes('/')));
-    const os = p.os !== undefined ? p.os : (isWindows ? 1 : 0);
-    const identifier = p.identifier || p.executable.replace(/\.[^/.]+$/, '');
-    const originalName = p.originalName ??
-      (p.executable.toLowerCase() === 'code.exe' ? 'electron.exe' : p.executable);
-    return {
-      active: true,
-      allowManualStart: true,
-      allowUserToChooseApp: p.allowUserToChooseApp !== false,
-      autostart: p.autostart !== false,
-      executable: p.executable,
-      iconInTaskbar: true,
-      identifier,
-      originalName,
-      os,
-      path: (p.path ?? '').replace(/&#x5c;/gi, '\\'),
-      runInBackground: false,
-      strongKill: true,
-      title: p.title ?? p.executable,
-      windowHandlingMethod: 1,
-    };
+  const {
+    config: sebConfig,
+    permittedProcesses: processes,
+    configKey: sebConfigKey,
+  } = createExamSEBConfig({
+    gateUrl,
+    allowFileUpload: exam.allowFileUpload,
+    sebSettings: exam.sebSettings,
   });
-
-  // Generate the official SEB Config Key per Safe Exam Browser specification
-  const sebConfigKey = generateConfigKey({ ...sebConfig, permittedProcesses: processes });
 
   // Build a SEB-compatible plist XML
   const plistXml = buildSEBPlist({
@@ -316,6 +225,7 @@ function buildSEBPlist(opts: {
   sebConfig: Record<string, unknown>;
   permittedProcesses?: Array<{
     active?: boolean;
+    arguments?: string[];
     executable: string;
     path?: string;
     title?: string;
@@ -353,7 +263,9 @@ ${permittedProcesses.map((p) => `    <dict>
       <key>allowUserToChooseApp</key>
       ${p.allowUserToChooseApp !== false ? '<true/>' : '<false/>'}
       <key>arguments</key>
-      <array/>
+      ${(p.arguments?.length
+        ? `<array>${p.arguments.map((argument) => `<string>${escapeXml(argument)}</string>`).join('')}</array>`
+        : '<array/>')}
       <key>autostart</key>
       ${p.autostart !== false ? '<true/>' : '<false/>'}
       <key>executable</key>
@@ -432,7 +344,7 @@ ${permittedProcesses.map((p) => `    <dict>
   <key>showInputLanguage</key>
   ${bool(c.showInputLanguage, true)}
   <key>monitorProcesses</key>
-  <true/>
+  ${bool(c.monitorProcesses, true)}
   <key>allowSwitchToApplications</key>
   ${bool(permittedProcesses.length > 0 || c.allowSwitchToApplications, true)}
   <key>allowDownUploads</key>

@@ -59,6 +59,8 @@ app.use(
       'x-safeexambrowser-requesthash',
       'x-safeexambrowser-configkeyhash',
       'x-join-request-token',
+      'x-join-student-name',
+      'x-join-student-reg-number',
       'x-requested-with',
       'Accept',
     ],
