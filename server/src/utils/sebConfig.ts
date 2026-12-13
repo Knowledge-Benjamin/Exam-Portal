@@ -111,11 +111,16 @@ export function createExamSEBConfig({ gateUrl, allowFileUpload, sebSettings }: E
   const legacyConfig = { ...config };
   delete legacyConfig.monitorProcesses;
   const legacyProcesses = permittedProcesses.map(({ arguments: _arguments, ...process }) => process);
+  const configWithProcesses = { ...config, permittedProcesses };
+  const configWithPlistProcesses = permittedProcesses.length > 0
+    ? configWithProcesses
+    : config;
 
   return {
     config,
     permittedProcesses,
-    configKey: generateConfigKey({ ...config, permittedProcesses }),
+    configKey: generateConfigKey(configWithPlistProcesses),
+    previousConfigKey: generateConfigKey(configWithProcesses),
     legacyConfigKey: generateLegacyConfigKey({ ...legacyConfig, permittedProcesses: legacyProcesses }),
   };
 }

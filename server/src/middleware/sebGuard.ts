@@ -86,6 +86,7 @@ export async function sebGuard(req: Request, res: Response, next: NextFunction):
   let examToken: string | null = null;
   let legacyGeneratedConfigKey: string | null = null;
   let currentGeneratedConfigKey: string | null = null;
+  let previousGeneratedConfigKey: string | null = null;
 
   if (examId) {
     try {
@@ -100,6 +101,7 @@ export async function sebGuard(req: Request, res: Response, next: NextFunction):
         });
         legacyGeneratedConfigKey = generatedConfig.legacyConfigKey;
         currentGeneratedConfigKey = generatedConfig.configKey;
+        previousGeneratedConfigKey = generatedConfig.previousConfigKey;
       }
     } catch { /* ignore */ }
   }
@@ -152,8 +154,11 @@ export async function sebGuard(req: Request, res: Response, next: NextFunction):
     // Check if any candidate URL matches the received Config Key Hash
     let matchedUrl: string | null = null;
     const acceptedConfigKeys = [sebConfigKey];
-    // Older generated files stored a key that omitted settings present in their plist.
-    if (sebConfigKey === legacyGeneratedConfigKey && currentGeneratedConfigKey) {
+    // Accept historical stored keys, but validate their requests against the current plist key.
+    if (
+      (sebConfigKey === legacyGeneratedConfigKey || sebConfigKey === previousGeneratedConfigKey)
+      && currentGeneratedConfigKey
+    ) {
       acceptedConfigKeys.push(currentGeneratedConfigKey);
     }
 
