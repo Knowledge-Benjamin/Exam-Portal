@@ -7,5 +7,7 @@ CREATE TABLE IF NOT EXISTS "native_agent_pairings" (
   "expires_at" timestamptz NOT NULL
 );
 
+--> statement-breakpoint
+
 CREATE INDEX IF NOT EXISTS "native_agent_pairings_expires_at_idx"
   ON "native_agent_pairings" ("expires_at");
