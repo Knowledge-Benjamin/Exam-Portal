@@ -1,10 +1,11 @@
 import { Server, Socket } from 'socket.io';
 import { asc, desc, eq } from 'drizzle-orm';
 import { db } from '../db/db';
-import { examRoomEvents, users } from '../db/schema';
+import { examRoomEvents, exams, users } from '../db/schema';
 import { verifyAccessToken, verifyExamToken } from '../utils/token';
 import { saveAnswers, saveForensicEvents, forceSubmitAll, getSubmissionById } from '../services/submissionService';
 import { assertExamOwner, getExamById } from '../services/examService';
+import { forensicEventSchema, saveAnswersSchema } from '../utils/validators';
 
 interface AuthenticatedSocket extends Socket {
   submissionId?: string;
@@ -38,6 +39,7 @@ interface RoomEvent {
 }
 
 const activeTimers = new Map<string, TimerHandle>();
+const timerGenerations = new Map<string, number>();
 const examRoomPresence = new Map<string, Map<string, StudentPresence>>();
 const examRoomLogs = new Map<string, RoomEvent[]>();
 const MAX_ROOM_LOGS = 100;
@@ -64,30 +66,38 @@ export function notifyStudentSubmitted(
   submissionId: string,
   studentName: string,
   studentRegNumber: string,
+  forcedSubmit = false,
+  submittedAt: Date | string | null = new Date(),
 ): void {
   if (!ioInstance) return;
-  const now = new Date();
-  pushRoomEvent(ioInstance, examId, {
-    type: 'reconnected',
+  ioInstance.to(teacherRoomName(examId)).emit('exam:submission:status', {
     submissionId,
+    status: forcedSubmit ? 'auto_submitted' : 'submitted',
     studentName,
     studentRegNumber,
-    timestamp: now.toISOString(),
-    message: `${studentName} (${studentRegNumber}) submitted their exam answers`,
+    submittedAt: submittedAt instanceof Date ? submittedAt.toISOString() : submittedAt,
   });
 }
 
 export function cleanupExamRoomData(examId: string): void {
-  const timer = activeTimers.get(examId);
-  if (timer) {
-    clearInterval(timer.interval);
-    clearTimeout(timer.forceSubmitTimeout);
-    if (timer.forceSaveTimeout) clearTimeout(timer.forceSaveTimeout);
-    activeTimers.delete(examId);
-  }
+  clearExamTimers(examId);
+  cleanupExamRoomPresence(examId);
+}
+
+export function cleanupExamRoomPresence(examId: string): void {
   examRoomPresence.delete(examId);
   examRoomLogs.delete(examId);
   console.info('[socket] cleaned up exam room data:', { examId });
+}
+
+function clearExamTimers(examId: string): void {
+  timerGenerations.set(examId, (timerGenerations.get(examId) ?? 0) + 1);
+  const timer = activeTimers.get(examId);
+  if (!timer) return;
+  clearInterval(timer.interval);
+  clearTimeout(timer.forceSubmitTimeout);
+  if (timer.forceSaveTimeout) clearTimeout(timer.forceSaveTimeout);
+  activeTimers.delete(examId);
 }
 
 function getPresenceMap(examId: string) {
@@ -501,9 +511,21 @@ export function registerSocketHandlers(io: Server): void {
     const privateStudentRoom = `exam:${s.examId}:student:${s.submissionId}`;
     socket.join(privateStudentRoom);
 
-    socket.on('exam:forensics:event', async (payload: unknown) => {
-      if (!payload || typeof payload !== 'object') return;
-      const event = payload as Record<string, unknown>;
+    socket.on('exam:forensics:event', async (
+      payload: unknown,
+      acknowledge?: (result: { ok: boolean; eventId?: string; error?: string }) => void,
+    ) => {
+      const acknowledgeResult = typeof acknowledge === 'function' ? acknowledge : () => {};
+      if (!payload || typeof payload !== 'object') {
+        acknowledgeResult({ ok: false, error: 'Invalid forensic event.' });
+        return;
+      }
+      const parsedEvent = forensicEventSchema.safeParse(payload);
+      if (!parsedEvent.success) {
+        acknowledgeResult({ ok: false, error: 'Forensic event failed validation.' });
+        return;
+      }
+      const event = parsedEvent.data;
       const allowedTypes = new Set([
         'keystroke_milestone',
         'abnormal_paste',
@@ -519,14 +541,8 @@ export function registerSocketHandlers(io: Server): void {
         'proctor_broadcast_received',
         'submission_completed',
       ]);
-      if (
-        typeof event.id !== 'string' || event.id.length > 120 ||
-        typeof event.type !== 'string' || !allowedTypes.has(event.type) ||
-        typeof event.title !== 'string' || !event.title.trim() ||
-        typeof event.description !== 'string' ||
-        typeof event.severity !== 'string' ||
-        !['normal', 'info', 'warning', 'critical'].includes(event.severity)
-      ) {
+      if (!allowedTypes.has(event.type)) {
+        acknowledgeResult({ ok: false, error: 'Forensic event failed validation.' });
         return;
       }
 
@@ -536,11 +552,12 @@ export function registerSocketHandlers(io: Server): void {
           !submission ||
           submission.examId !== s.examId ||
           (submission.isFinal && event.type !== 'submission_completed')
-        ) return;
-        const existingTimeline = Array.isArray(submission.forensicsTimeline)
-          ? submission.forensicsTimeline
-          : [];
-        if (existingTimeline.some((item: any) => item?.id === event.id)) return;
+        ) {
+          acknowledgeResult({ ok: false, error: 'Submission is no longer accepting this event.' });
+          return;
+        }
+
+        const metadata = event.metadata;
 
         const timestamp = new Date().toISOString();
         const forensicEvent = {
@@ -550,11 +567,10 @@ export function registerSocketHandlers(io: Server): void {
           title: event.title.trim().slice(0, 160),
           description: event.description.trim().slice(0, 500),
           severity: event.severity,
-          metadata: event.metadata && typeof event.metadata === 'object' && !Array.isArray(event.metadata)
-            ? event.metadata
-            : undefined,
+          metadata,
         };
         await saveForensicEvents(s.submissionId!, [forensicEvent]);
+        acknowledgeResult({ ok: true, eventId: event.id });
 
         pushRoomEvent(io, s.examId, {
           type: 'activity',
@@ -570,6 +586,7 @@ export function registerSocketHandlers(io: Server): void {
           submissionId: s.submissionId,
           error: err instanceof Error ? err.message : String(err),
         });
+        acknowledgeResult({ ok: false, error: 'Could not save forensic event.' });
       }
     });
 
@@ -655,13 +672,22 @@ export function registerSocketHandlers(io: Server): void {
       'exam:autosave',
       async (payload: { answers: Record<string, string>; sebHash?: string; forensics?: any[] }) => {
         try {
+          const parsedPayload = saveAnswersSchema.safeParse(payload);
+          if (!parsedPayload.success) {
+            s.emit('exam:error', { message: 'Autosave payload failed validation.' });
+            return;
+          }
+          const { answers, forensics } = parsedPayload.data;
           const updated = await saveAnswers(
             s.submissionId!,
-            payload.answers,
+            answers,
             payload.sebHash ?? '',
-            payload.forensics,
+            forensics,
           );
-          s.emit('exam:autosave:ack', { savedAt: updated.updatedAt });
+          const forensicEventIds = (forensics ?? [])
+            .filter((event) => event && typeof event.id === 'string')
+            .map((event) => event.id);
+          s.emit('exam:autosave:ack', { savedAt: updated.updatedAt, forensicEventIds });
         } catch (err: unknown) {
           const message = err instanceof Error ? err.message : 'Save failed';
           s.emit('exam:error', { message });
@@ -692,27 +718,47 @@ export function registerSocketHandlers(io: Server): void {
   });
 }
 
-function startExamTimer(io: Server, examId: string): void {
+type TimerExam = {
+  id: string;
+  status: string;
+  endTime: Date | string;
+  windowBufferMinutes: number;
+};
+
+export function rescheduleExamRoomTimer(exam: TimerExam): void {
+  clearExamTimers(exam.id);
+  if (exam.status === 'active' && ioInstance) {
+    startExamTimer(ioInstance, exam.id, exam);
+  }
+}
+
+function startExamTimer(io: Server, examId: string, knownExam?: TimerExam): void {
   if (activeTimers.has(examId)) return;
 
-  getExamById(examId)
-    .then((exam) => {
-      if (!exam) return;
+  const generation = (timerGenerations.get(examId) ?? 0) + 1;
+  timerGenerations.set(examId, generation);
+
+  void (async () => {
+    try {
+      const exam = knownExam ?? await getExamById(examId);
+      if (!exam || exam.status !== 'active') return;
+      if (timerGenerations.get(examId) !== generation || activeTimers.has(examId)) return;
 
       const room = `exam:${examId}`;
+      const endTime = typeof exam.endTime === 'string' ? new Date(exam.endTime) : exam.endTime;
       const bufferMs = (exam.windowBufferMinutes ?? 0) * 60 * 1000;
-      const effectiveEndTime = exam.endTime.getTime() + bufferMs;
-
-      const interval = setInterval(() => {
+      const effectiveEndTime = endTime.getTime() + bufferMs;
+      const emitTimerSync = () => {
         const remaining = Math.max(0, Math.floor((effectiveEndTime - Date.now()) / 1000));
         io.to(room).emit('exam:timer:sync', { remaining });
         io.to(teacherRoomName(examId)).emit('exam:timer:sync', { remaining });
+        return remaining;
+      };
 
-        if (remaining === 0) {
-          clearInterval(interval);
-          activeTimers.delete(examId);
-        }
+      const interval = setInterval(() => {
+        emitTimerSync();
       }, 5000);
+      emitTimerSync();
 
       const msUntilEnd = Math.max(0, effectiveEndTime - Date.now());
       const forceSaveTimeout = setTimeout(() => {
@@ -727,7 +773,41 @@ function startExamTimer(io: Server, examId: string): void {
       const forceSubmitTimeout = setTimeout(async () => {
         let submissionFinalized = false;
         try {
-          await forceSubmitAll(examId);
+          const [currentExam] = await db
+            .select({
+              status: exams.status,
+              endTime: exams.endTime,
+              windowBufferMinutes: exams.windowBufferMinutes,
+            })
+            .from(exams)
+            .where(eq(exams.id, examId))
+            .limit(1);
+
+          if (!currentExam) throw new Error('Exam no longer exists');
+          const currentDeadline = currentExam.endTime.getTime()
+            + currentExam.windowBufferMinutes * 60 * 1000;
+          if (Date.now() < currentDeadline) {
+            if (currentExam.status === 'active') {
+              rescheduleExamRoomTimer({ id: examId, ...currentExam });
+            } else {
+              clearInterval(interval);
+              const current = activeTimers.get(examId);
+              if (current?.forceSubmitTimeout === forceSubmitTimeout) activeTimers.delete(examId);
+            }
+            return;
+          }
+
+          const finalizedSubmissions = await forceSubmitAll(examId);
+          for (const submission of finalizedSubmissions) {
+            notifyStudentSubmitted(
+              examId,
+              submission.id,
+              submission.studentName,
+              submission.studentRegNumber,
+              true,
+              submission.submittedAt,
+            );
+          }
           submissionFinalized = true;
         } catch (err) {
           console.error(`[examSocket] Failed to force-submit exam ${examId}:`, err);
@@ -744,10 +824,19 @@ function startExamTimer(io: Server, examId: string): void {
             : 'Time is up, but automatic submission could not be confirmed.',
         });
         clearInterval(interval);
-        activeTimers.delete(examId);
+        const current = activeTimers.get(examId);
+        if (current?.forceSubmitTimeout === forceSubmitTimeout) activeTimers.delete(examId);
       }, msUntilEnd + 2500);
 
+      if (timerGenerations.get(examId) !== generation || activeTimers.has(examId)) {
+        clearInterval(interval);
+        clearTimeout(forceSaveTimeout);
+        clearTimeout(forceSubmitTimeout);
+        return;
+      }
       activeTimers.set(examId, { interval, forceSubmitTimeout, forceSaveTimeout });
-    })
-    .catch(() => {});
+    } catch (err) {
+      console.error(`[examSocket] Failed to start exam timer for ${examId}:`, err);
+    }
+  })();
 }

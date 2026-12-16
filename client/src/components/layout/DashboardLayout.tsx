@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Outlet, Navigate, useLocation, Link } from 'react-router-dom';
 import { useAuthStore } from '../../store/authStore';
-import { IconExternal } from '../ui/Icons';
+import { IconClipboard, IconExternal } from '../ui/Icons';
 import { ERP_URL } from '../../config/env';
 
 export function DashboardLayout() {
@@ -140,6 +140,17 @@ export function DashboardLayout() {
                   </svg>
                 </span>
                 {!isSidebarCollapsed && <span className="sidebar-nav-label">Create Exam</span>}
+              </Link>
+
+              <Link
+                to="/dashboard/operations"
+                className={`sidebar-nav-link ${location.pathname === '/dashboard/operations' ? 'active' : ''}`}
+                title={isSidebarCollapsed ? 'Exam Operations' : undefined}
+              >
+                <span className="sidebar-nav-icon">
+                  <IconClipboard size={18} />
+                </span>
+                {!isSidebarCollapsed && <span className="sidebar-nav-label">Exam Operations</span>}
               </Link>
 
               <Link

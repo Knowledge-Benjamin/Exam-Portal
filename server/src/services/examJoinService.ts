@@ -1,6 +1,6 @@
-import { and, desc, eq, inArray, lt } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, lt } from 'drizzle-orm';
 import { db } from '../db/db';
-import { examJoinRequests } from '../db/schema';
+import { examJoinRequests, exams } from '../db/schema';
 import { AppError } from '../middleware/errorHandler';
 import { randomHex, sha256, timingSafeEqual } from '../utils/crypto';
 import { signExamToken } from '../utils/token';
@@ -124,6 +124,49 @@ export async function listExamJoinRequests(examId: string) {
       inArray(examJoinRequests.status, ['pending', 'approving']),
     ))
     .orderBy(desc(examJoinRequests.createdAt));
+}
+
+export async function listJoinRequestsForUser(userId: string, isAdmin: boolean) {
+  const approvalLeaseExpiredAt = new Date(Date.now() - 5 * 60 * 1000);
+  const staleApprovalConditions = [
+    eq(examJoinRequests.status, 'approving'),
+    lt(examJoinRequests.updatedAt, approvalLeaseExpiredAt),
+  ];
+  if (!isAdmin) staleApprovalConditions.push(
+    inArray(
+      examJoinRequests.examId,
+      db.select({ id: exams.id }).from(exams).where(eq(exams.teacherId, userId)),
+    ),
+  );
+
+  await db
+    .update(examJoinRequests)
+    .set({ status: 'pending', decidedBy: null, updatedAt: new Date() })
+    .where(and(...staleApprovalConditions));
+
+  const requestConditions = [
+    inArray(examJoinRequests.status, ['pending', 'approving']),
+    eq(exams.status, 'active'),
+    isNull(exams.archivedAt),
+  ];
+  if (!isAdmin) requestConditions.push(eq(exams.teacherId, userId));
+
+  return db
+    .select({
+      id: examJoinRequests.id,
+      examId: exams.id,
+      examTitle: exams.title,
+      courseCode: exams.erpCourseCode,
+      studentName: examJoinRequests.studentName,
+      studentRegNumber: examJoinRequests.studentRegNumber,
+      status: examJoinRequests.status,
+      isRejoin: examJoinRequests.isRejoin,
+      createdAt: examJoinRequests.createdAt,
+    })
+    .from(examJoinRequests)
+    .innerJoin(exams, eq(examJoinRequests.examId, exams.id))
+    .where(and(...requestConditions))
+    .orderBy(asc(examJoinRequests.createdAt));
 }
 
 export async function approveExamJoinRequest(

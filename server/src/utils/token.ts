@@ -15,6 +15,13 @@ export interface ExamTokenPayload {
   type: 'exam';
 }
 
+export interface NativeAgentTokenPayload {
+  submissionId: string;
+  examId: string;
+  permittedExecutables: string[];
+  type: 'native-agent';
+}
+
 function secretFor(type: TokenType): string {
   if (type === 'access') return env.JWT_ACCESS_SECRET;
   if (type === 'refresh') return env.JWT_REFRESH_SECRET;
@@ -37,6 +44,20 @@ export function verifyAccessToken(token: string): AccessTokenPayload {
 
 export function verifyExamToken(token: string): ExamTokenPayload {
   return jwt.verify(token, secretFor('exam')) as ExamTokenPayload;
+}
+
+export function signNativeAgentToken(
+  payload: Omit<NativeAgentTokenPayload, 'type'>,
+): string {
+  return jwt.sign({ ...payload, type: 'native-agent' }, secretFor('exam'), { expiresIn: '9h' });
+}
+
+export function verifyNativeAgentToken(token: string): NativeAgentTokenPayload {
+  const payload = jwt.verify(token, secretFor('exam')) as NativeAgentTokenPayload;
+  if (payload.type !== 'native-agent' || !Array.isArray(payload.permittedExecutables)) {
+    throw new Error('Invalid native agent token');
+  }
+  return payload;
 }
 
 export function verifyRefreshToken(token: string): { sub: string } {

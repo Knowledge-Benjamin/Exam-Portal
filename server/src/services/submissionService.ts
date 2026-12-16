@@ -1,6 +1,6 @@
-import { eq, and, desc, sql, inArray, lt } from 'drizzle-orm';
+import { eq, and, asc, desc, sql, inArray, isNull, lt } from 'drizzle-orm';
 import { db } from '../db/db';
-import { submissions, submissionFiles } from '../db/schema';
+import { examRoomEvents, submissions, submissionFiles } from '../db/schema';
 import { AppError } from '../middleware/errorHandler';
 import { htmlToPlain } from '../utils/html';
 import { assertExamAcceptingSubmissions } from './examService';
@@ -178,41 +178,65 @@ export async function saveAnswers(
     updatedAt: new Date(),
   };
 
-  if (Array.isArray(forensics) && forensics.length > 0) {
-    const existingTimeline = Array.isArray(existing.forensicsTimeline) ? existing.forensicsTimeline : [];
-    const existingIds = new Set(existingTimeline.map((e: any) => e.id));
-    const newItems = forensics.filter((e: any) => e && e.id && !existingIds.has(e.id));
-    updates.forensicsTimeline = [...existingTimeline, ...newItems];
-  }
-
   const [updated] = await db
     .update(submissions)
     .set(updates)
-    .where(eq(submissions.id, existing.id))
+    .where(and(
+      eq(submissions.id, submissionId),
+      eq(submissions.isFinal, false),
+    ))
     .returning();
+
+  if (!updated) throw new AppError(400, 'Exam already submitted');
+
+  if (Array.isArray(forensics) && forensics.length > 0) {
+    await saveForensicEvents(submissionId, forensics);
+  }
 
   return updated;
 }
 
 export async function saveForensicEvents(submissionId: string, newEvents: any[]) {
-  const existing = await getSubmissionById(submissionId);
-  if (!existing) return null;
+  const newItems = (newEvents || []).filter((event: any) =>
+    event && typeof event.id === 'string' && event.id.length > 0,
+  );
+  if (newItems.length === 0) {
+    const existing = await getSubmissionById(submissionId);
+    if (!existing) throw new AppError(404, 'Submission not found');
+    return existing;
+  }
 
-  const existingTimeline = Array.isArray(existing.forensicsTimeline) ? existing.forensicsTimeline : [];
-  const existingIds = new Set(existingTimeline.map((e: any) => e.id));
-  const newItems = (newEvents || []).filter((e: any) => e && e.id && !existingIds.has(e.id));
-
-  if (newItems.length === 0) return existing;
-
+  const serializedEvents = JSON.stringify(newItems);
   const [updated] = await db
     .update(submissions)
     .set({
-      forensicsTimeline: [...existingTimeline, ...newItems],
+      forensicsTimeline: sql`
+        COALESCE(${submissions.forensicsTimeline}, '[]'::jsonb)
+        || COALESCE((
+          SELECT jsonb_agg(filtered.event ORDER BY filtered.ordinality)
+          FROM (
+            SELECT DISTINCT ON (incoming.event->>'id')
+              incoming.event,
+              incoming.ordinality
+            FROM jsonb_array_elements(${serializedEvents}::jsonb)
+              WITH ORDINALITY AS incoming(event, ordinality)
+            WHERE incoming.event->>'id' IS NOT NULL
+              AND NOT EXISTS (
+                SELECT 1
+                FROM jsonb_array_elements(COALESCE(${submissions.forensicsTimeline}, '[]'::jsonb))
+                  AS existing(event)
+                WHERE existing.event->>'id' = incoming.event->>'id'
+              )
+            ORDER BY incoming.event->>'id', incoming.ordinality
+          ) AS filtered
+        ), '[]'::jsonb)
+      `,
       updatedAt: new Date(),
     })
-    .where(eq(submissions.id, existing.id))
+    .where(eq(submissions.id, submissionId))
     .returning();
 
+  if (!updated) throw new AppError(404, 'Submission not found');
   return updated;
 }
 
@@ -292,23 +316,28 @@ export async function finalSubmit(
     updatedAt: new Date(),
   };
 
-  if (Array.isArray(forensics) && forensics.length > 0) {
-    const existingTimeline = Array.isArray(existing.forensicsTimeline) ? existing.forensicsTimeline : [];
-    const existingIds = new Set(existingTimeline.map((e: any) => e.id));
-    const newItems = forensics.filter((e: any) => e && e.id && !existingIds.has(e.id));
-    updates.forensicsTimeline = [...existingTimeline, ...newItems];
-  }
-
   const [updated] = await db
     .update(submissions)
     .set(updates)
     .where(and(eq(submissions.id, existing.id), eq(submissions.isFinal, false)))
     .returning();
 
-  if (updated) return updated;
+  if (updated) {
+    if (Array.isArray(forensics) && forensics.length > 0) {
+      await saveForensicEvents(submissionId, forensics);
+      return (await getSubmissionById(submissionId)) ?? updated;
+    }
+    return updated;
+  }
 
   const latest = await getSubmissionById(existing.id);
-  if (latest?.isFinal) return latest;
+  if (latest?.isFinal) {
+    if (Array.isArray(forensics) && forensics.length > 0) {
+      await saveForensicEvents(submissionId, forensics);
+      return (await getSubmissionById(submissionId)) ?? latest;
+    }
+    return latest;
+  }
   throw new AppError(409, 'Submission could not be finalized. Your answers are still available; please try again.');
 }
 
@@ -320,6 +349,7 @@ export async function getAllSubmissions(examId: string) {
       studentRegNumber: submissions.studentRegNumber,
       answers: submissions.answers,
       isFinal: submissions.isFinal,
+      forcedSubmit: submissions.forcedSubmit,
       submittedAt: submissions.submittedAt,
       marksAwarded: submissions.marksAwarded,
       teacherNote: submissions.teacherNote,
@@ -348,11 +378,30 @@ export async function getAllSubmissions(examId: string) {
       .where(inArray(submissionFiles.submissionId, rows.map((row) => row.id)))
       .orderBy(submissionFiles.createdAt)
     : [];
+  const roomEventRows = rows.length > 0
+    ? await db
+      .select({
+        id: examRoomEvents.id,
+        submissionId: examRoomEvents.submissionId,
+        type: examRoomEvents.type,
+        timestamp: examRoomEvents.timestamp,
+        message: examRoomEvents.message,
+      })
+      .from(examRoomEvents)
+      .where(inArray(examRoomEvents.submissionId, rows.map((row) => row.id)))
+      .orderBy(asc(examRoomEvents.timestamp))
+    : [];
   const attachmentsBySubmission = new Map<string, typeof attachmentRows>();
   for (const attachment of attachmentRows) {
     const current = attachmentsBySubmission.get(attachment.submissionId) ?? [];
     current.push(attachment);
     attachmentsBySubmission.set(attachment.submissionId, current);
+  }
+  const roomEventsBySubmission = new Map<string, typeof roomEventRows>();
+  for (const event of roomEventRows) {
+    const current = roomEventsBySubmission.get(event.submissionId) ?? [];
+    current.push(event);
+    roomEventsBySubmission.set(event.submissionId, current);
   }
 
   // Ensure freeformPlain is present in results for teacher views
@@ -367,6 +416,26 @@ export async function getAllSubmissions(examId: string) {
     }
     return {
       ...r,
+      forensicsTimeline: [
+        ...(Array.isArray(r.forensicsTimeline) ? r.forensicsTimeline : []),
+        ...(roomEventsBySubmission.get(r.id) ?? []).map((event) => ({
+          id: `room_${event.id}`,
+          type: event.type === 'joined'
+            ? 'join'
+            : event.type === 'reconnected'
+              ? 'reconnect'
+              : 'left',
+          timestamp: event.timestamp.toISOString(),
+          title: event.type === 'joined'
+            ? 'Joined exam room'
+            : event.type === 'reconnected'
+              ? 'Reconnected to exam room'
+              : 'Disconnected from exam room',
+          description: event.message,
+          severity: 'info',
+          metadata: { source: 'server_presence', roomEventId: event.id },
+        })),
+      ],
       submissionFiles: (attachmentsBySubmission.get(r.id) ?? []).map(({ submissionId: _submissionId, ...file }) => file),
     };
   });
@@ -388,8 +457,49 @@ export async function markSubmission(
 }
 
 export async function forceSubmitAll(examId: string) {
-  await db
+  return db
     .update(submissions)
     .set({ isFinal: true, submittedAt: new Date(), forcedSubmit: true, updatedAt: new Date() })
-    .where(and(eq(submissions.examId, examId), eq(submissions.isFinal, false)));
+    .where(and(eq(submissions.examId, examId), eq(submissions.isFinal, false)))
+    .returning({
+      id: submissions.id,
+      studentName: submissions.studentName,
+      studentRegNumber: submissions.studentRegNumber,
+      submittedAt: submissions.submittedAt,
+    });
+}
+
+export async function reopenForcedSubmission(submissionId: string) {
+  const existing = await getSubmissionById(submissionId);
+  if (!existing) throw new AppError(404, 'Submission not found');
+  if (!existing.isFinal || !existing.forcedSubmit) {
+    throw new AppError(400, 'Only a submission forced by the exam timer can be reopened.');
+  }
+  if (existing.marksAwarded !== null) {
+    throw new AppError(400, 'A marked submission cannot be reopened.');
+  }
+
+  await assertExamAcceptingSubmissions(existing.examId);
+
+  const [reopened] = await db
+    .update(submissions)
+    .set({
+      isFinal: false,
+      submittedAt: null,
+      forcedSubmit: false,
+      updatedAt: new Date(),
+    })
+    .where(and(
+      eq(submissions.id, submissionId),
+      eq(submissions.isFinal, true),
+      eq(submissions.forcedSubmit, true),
+      isNull(submissions.marksAwarded),
+    ))
+    .returning();
+
+  if (!reopened) {
+    throw new AppError(409, 'This submission changed and can no longer be reopened.');
+  }
+
+  return reopened;
 }

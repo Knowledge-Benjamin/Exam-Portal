@@ -1,0 +1,8 @@
+[x] The browser audit records copied text, observed exam-page location, character/word counts, and pasted text. A paste is matched only against a previous copy recorded in the exam portal, using whitespace-normalized exact text comparison; external source identity is not available to the browser.
+[~] Pasted text is marked for examiner review and hidden from the student. Rich-text marks are stored in the answer HTML. Short-answer/plain-text marks are reconstructed from paste audit events when viewing/exporting; they are not embedded in stored answer text.
+[~] A user-mode Windows agent observes configured permitted Windows app processes opening/exiting (one-second sampling; short-lived processes can be missed). It is not tamper-proof and must be started by the student; see windows-agent/README.txt.
+[~] The user-mode agent observes file create/change/rename events in Documents, Desktop, and Downloads, without reading contents or sending full paths. Events are explicitly unattributed; a permitted app running at that time is context, not proof. Files outside those folders and some inaccessible subfolders are not monitored.
+[~] Upload start and successful completion are recorded. Upload failures are not yet added to the forensic timeline.
+[x] Input-event type is recorded with answer changes and clipboard activity to distinguish observed typing/paste input signals.
+[x] Forensic timelines use atomic, deduplicated database appends; persisted room-presence events are included in submission audit views.
+[x] Timer-forced submissions are treated as final and display an automatic-submission status/time when available.

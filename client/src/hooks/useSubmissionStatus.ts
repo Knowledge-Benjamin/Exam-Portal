@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 
-export type SubmissionStatus = 'idle' | 'active' | 'left' | 'submitted';
+export type SubmissionStatus = 'idle' | 'active' | 'left' | 'submitted' | 'auto_submitted';
 
 export interface SubmissionStatusMap {
   [submissionId: string]: SubmissionStatus;
@@ -31,6 +31,14 @@ export function useSubmissionStatus(
         ...prev,
         [event.submissionId]: event.type === 'joined' ? 'active' : 'left',
       }));
+    });
+
+    socket.on('exam:submission:status', (event: {
+      submissionId: string;
+      status: 'submitted' | 'auto_submitted';
+    }) => {
+      if (!event.submissionId || !['submitted', 'auto_submitted'].includes(event.status)) return;
+      setStatusMap((prev) => ({ ...prev, [event.submissionId]: event.status }));
     });
 
     socket.on('exam:room:state', (state) => {

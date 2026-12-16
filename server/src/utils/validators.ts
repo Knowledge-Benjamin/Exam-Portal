@@ -130,10 +130,43 @@ export const examJoinSchema = z.object({
 
 // ─── Submissions ─────────────────────────────────────────────────────────────
 
+export const forensicEventSchema = z.object({
+  id: z.string().min(1).max(120),
+  type: z.string().min(1).max(64),
+  timestamp: z.string().max(64).optional(),
+  title: z.string().min(1).max(160),
+  description: z.string().max(500),
+  severity: z.enum(['normal', 'info', 'warning', 'critical']),
+  metadata: z.record(z.unknown()).optional(),
+}).refine((event) => (
+  !event.metadata || Buffer.byteLength(JSON.stringify(event.metadata), 'utf8') <= 1_750_000
+), { message: 'Forensic event payload is too large' });
+
+export const nativeAgentEventSchema = z.object({
+  id: z.string().min(1).max(120),
+  type: z.enum([
+    'permitted_app_opened',
+    'permitted_app_closed',
+    'permitted_app_observed',
+    'file_change_observed',
+    'agent_status',
+  ]),
+  timestamp: z.string().datetime(),
+  title: z.string().min(1).max(160),
+  description: z.string().max(500),
+  severity: z.enum(['normal', 'info', 'warning', 'critical']),
+  metadata: z.record(z.unknown()).optional(),
+}).refine((event) => (
+  Buffer.byteLength(JSON.stringify(event), 'utf8') <= 8_000
+), { message: 'Native monitoring event is too large' });
+
 export const saveAnswersSchema = z.object({
   // Keys are either question UUIDs (builder exams) or 'freeform' (PDF exams)
   answers: z.record(z.string().min(1), z.string().max(500_000)),
-  forensics: z.array(z.any()).optional(),
+  forensics: z.array(forensicEventSchema).max(1000).optional()
+    .refine((events) => !events || Buffer.byteLength(JSON.stringify(events), 'utf8') <= 1_750_000, {
+      message: 'Forensic event payload is too large',
+    }),
 });
 
 export const markSubmissionSchema = z.object({

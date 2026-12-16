@@ -17,6 +17,8 @@ export interface ProctorNotice {
 
 export interface UseSocketOptions {
   getForensics?: () => any[];
+  onForensicsSynced?: (eventIds: string[]) => void;
+  onConnectionStateChange?: (connected: boolean, disconnectReason?: string) => void;
   onRestored?: (answers: Record<string, string>) => void;
 }
 
@@ -76,6 +78,9 @@ export function useSocket(
         setLastSaved(res.data.savedAt);
         savedAnswersRef.current = answers;
       }
+      if (Array.isArray(res.data?.forensicEventIds)) {
+        optionsRef.current?.onForensicsSynced?.(res.data.forensicEventIds);
+      }
     } catch (err: any) {
       console.warn('[autosave] REST fallback error:', err.message);
     }
@@ -93,12 +98,12 @@ export function useSocket(
   const triggerSave = useCallback((answers: Record<string, string>) => {
     const current = JSON.stringify(answers);
     const saved = JSON.stringify(savedAnswersRef.current);
-    if (current === saved) return;
-
     const forensics = optionsRef.current?.getForensics?.();
+    if (current === saved && !forensics?.length) return;
+
     if (socket && isConnected) {
       socket.emit('exam:autosave', { answers, forensics });
-      savedAnswersRef.current = answers;
+      if (current !== saved) savedAnswersRef.current = answers;
     } else {
       saveViaRest(answers);
     }
@@ -122,28 +127,37 @@ export function useSocket(
     s.on('connect', () => {
       console.info('[socket-client] connected successfully');
       setIsConnected(true);
+      optionsRef.current?.onConnectionStateChange?.(true);
 
       // Flush any dirty answers immediately on connection/reconnection
       const current = JSON.stringify(answersRef.current);
       const saved = JSON.stringify(savedAnswersRef.current);
-      if (current !== saved) {
-        const forensics = optionsRef.current?.getForensics?.();
+      const forensics = optionsRef.current?.getForensics?.();
+      if (current !== saved || forensics?.length) {
         s.emit('exam:autosave', { answers: answersRef.current, forensics });
-        savedAnswersRef.current = answersRef.current;
+        if (current !== saved) savedAnswersRef.current = answersRef.current;
       }
     });
 
-    s.on('disconnect', () => {
+    s.on('disconnect', (reason) => {
       console.info('[socket-client] disconnected — falling back to REST autosave');
       setIsConnected(false);
+      optionsRef.current?.onConnectionStateChange?.(false, reason);
     });
 
     s.on('exam:timer:sync', (payload: { remaining: number }) => {
       setRemainingSeconds(payload.remaining);
     });
 
-    s.on('exam:autosave:ack', (payload: { savedAt: string }) => {
+    s.on('exam:autosave:ack', (payload: { savedAt: string; forensicEventIds?: string[] }) => {
       setLastSaved(payload.savedAt);
+      if (payload.forensicEventIds) {
+        optionsRef.current?.onForensicsSynced?.(payload.forensicEventIds);
+      }
+    });
+
+    s.on('exam:error', (payload: { message?: string }) => {
+      console.warn('[autosave] server rejected the save:', payload?.message || 'Unknown save error');
     });
 
     s.on('exam:restored', (payload: { answers: Record<string, string>; isFinal?: boolean }) => {
@@ -197,11 +211,11 @@ export function useSocket(
       const answers = answersRef.current;
       const currentStr = JSON.stringify(answers);
       const savedStr = JSON.stringify(savedAnswersRef.current);
-      if (currentStr !== savedStr) {
-        const forensics = optionsRef.current?.getForensics?.();
+      const forensics = optionsRef.current?.getForensics?.();
+      if (currentStr !== savedStr || forensics?.length) {
         if (s.connected) {
           s.emit('exam:autosave', { answers, forensics });
-          savedAnswersRef.current = answers;
+          if (currentStr !== savedStr) savedAnswersRef.current = answers;
         } else {
           saveViaRest(answers);
         }

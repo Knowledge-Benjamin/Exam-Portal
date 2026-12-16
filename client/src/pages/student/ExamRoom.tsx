@@ -3,7 +3,7 @@ import { useParams, useLocation } from 'react-router-dom';
 import axios from 'axios';
 import type { Exam, Question, Submission } from '../../types';
 import { useSocket } from '../../hooks/useSocket';
-import { useAntiCheat } from '../../hooks/useAntiCheat';
+import { useAntiCheat, type ClipboardActivity } from '../../hooks/useAntiCheat';
 import { ExamEditor } from '../../components/editor/ExamEditor';
 import { QuestionAnswer } from '../../components/editor/QuestionAnswer';
 import { formatCountdown } from '../../utils/formatters';
@@ -61,6 +61,9 @@ export function ExamRoom() {
   const [isUploadingFile, setIsUploadingFile] = useState(false);
   const [fileUploadError, setFileUploadError] = useState<string | null>(null);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
+  const [agentPairing, setAgentPairing] = useState<{ code: string; apiBaseUrl: string; expiresAt: string } | null>(null);
+  const [isRequestingAgentPairing, setIsRequestingAgentPairing] = useState(false);
+  const [agentPairingError, setAgentPairingError] = useState('');
 
   // ── Split-pane resize state ──────────────────────────────────────────────
   const [splitPct, setSplitPct] = useState(50); // percentage for left pane
@@ -112,7 +115,10 @@ export function ExamRoom() {
   const hasPermittedApps = Boolean(
     exam?.sebSettings?.permittedProcesses && exam.sebSettings.permittedProcesses.length > 0
   );
-  const allowExternalApps = Boolean(hasPermittedApps || exam?.allowFileUpload);
+  const allowExternalApps = hasPermittedApps;
+  const windowsPermittedApps = exam?.sebSettings?.permittedProcesses?.filter(
+    (process) => process.os === undefined || process.os === 1,
+  ) ?? [];
   const attachedFiles = submission?.submissionFiles ?? (
     submission?.submissionFileId && submission.submissionFileName
       ? [{
@@ -129,6 +135,32 @@ export function ExamRoom() {
   if (!trackerRef.current && id) {
     trackerRef.current = new ForensicsTracker(id, 'session');
   }
+  const [connectionNotice, setConnectionNotice] = useState<'offline' | 'restored' | null>(null);
+  const hasConnectedRef = useRef(false);
+  const hadConnectionLossRef = useRef(false);
+
+  const handleConnectionStateChange = useCallback((connected: boolean, disconnectReason?: string) => {
+    if (!connected) {
+      if (disconnectReason === 'io client disconnect') return;
+      if (hasConnectedRef.current) {
+        hadConnectionLossRef.current = true;
+        setConnectionNotice('offline');
+      }
+      return;
+    }
+
+    if (hasConnectedRef.current && hadConnectionLossRef.current) {
+      hadConnectionLossRef.current = false;
+      setConnectionNotice('restored');
+    }
+    hasConnectedRef.current = true;
+  }, []);
+
+  useEffect(() => {
+    if (connectionNotice !== 'restored') return;
+    const timer = window.setTimeout(() => setConnectionNotice(null), 7000);
+    return () => window.clearTimeout(timer);
+  }, [connectionNotice]);
 
   // Robust answer reconciliation when socket reconnects with server
   const handleRestored = useCallback((serverAnswers: Record<string, string>) => {
@@ -153,21 +185,28 @@ export function ExamRoom() {
     setActiveNotice,
   } = useSocket(id!, answers, examToken, {
     getForensics: () => trackerRef.current?.getEvents() || [],
+    onForensicsSynced: (eventIds) => trackerRef.current?.acknowledgeEvents(eventIds),
+    onConnectionStateChange: handleConnectionStateChange,
     onRestored: handleRestored,
   });
 
   const logForensicEvent = useCallback((event: ForensicEvent | null | undefined) => {
-    if (event) socket?.emit('exam:forensics:event', event);
+    if (!event || !socket?.connected) return;
+    socket.emit(
+      'exam:forensics:event',
+      event,
+      (ack: { ok: boolean; eventId?: string; error?: string }) => {
+        if (ack.ok && ack.eventId) {
+          trackerRef.current?.acknowledgeEvents([ack.eventId]);
+        } else {
+          console.error('[forensics] server did not persist event:', ack.error || event.id);
+        }
+      },
+    );
   }, [socket]);
 
-  const handleClipboardActivity = useCallback((type: 'copy' | 'cut' | 'paste') => {
-    const labels = {
-      copy: ['clipboard_copy', 'Clipboard copy detected', 'Examinee copied text during the exam.'],
-      cut: ['clipboard_cut', 'Clipboard cut detected', 'Examinee cut text during the exam.'],
-      paste: ['clipboard_paste', 'Clipboard paste detected', 'Examinee pasted text during the exam.'],
-    } as const;
-    const [eventType, title, description] = labels[type];
-    logForensicEvent(trackerRef.current?.recordEvent(eventType, title, description, 'info'));
+  const handleClipboardActivity = useCallback((activity: ClipboardActivity) => {
+    logForensicEvent(trackerRef.current?.logClipboardActivity(activity.type, activity));
   }, [logForensicEvent]);
 
   const handleAntiCheatViolation = useCallback((type: string) => {
@@ -185,15 +224,34 @@ export function ExamRoom() {
     setViolationMsg(message);
     setTimeout(() => setViolationMsg(''), 4000);
 
-    if (type !== 'copy' && type !== 'cut' && type !== 'paste') {
-      logForensicEvent(trackerRef.current?.recordEvent(
-        'policy_violation',
-        message,
-        `Exam security policy event detected: ${type}.`,
-        type === 'devtools' || type === 'print' ? 'critical' : 'warning',
-      ));
-    }
+    logForensicEvent(trackerRef.current?.recordEvent(
+      'policy_violation',
+      message,
+      `Exam security policy event detected: ${type}.`,
+      type === 'devtools' || type === 'print' ? 'critical' : 'warning',
+    ));
   }, [logForensicEvent]);
+
+  const requestAgentPairing = async () => {
+    setIsRequestingAgentPairing(true);
+    setAgentPairingError('');
+    try {
+      const { data } = await axios.post(
+        '/seb/forensics/agent-ticket',
+        {},
+        { withCredentials: true, headers: authHeaders },
+      );
+      setAgentPairing({
+        code: data.code,
+        apiBaseUrl: data.apiBaseUrl,
+        expiresAt: data.expiresAt,
+      });
+    } catch (err: any) {
+      setAgentPairingError(err.response?.data?.error || 'Could not create a Windows monitor pairing code.');
+    } finally {
+      setIsRequestingAgentPairing(false);
+    }
+  };
 
   const { tabSwitchCount } = useAntiCheat(examActive, {
     allowExternalApps,
@@ -207,6 +265,10 @@ export function ExamRoom() {
   }, [answers]);
 
   useEffect(() => { fetchExamData(); }, [id]);
+
+  useEffect(() => {
+    if (forceSubmitMsg) void fetchExamData();
+  }, [forceSubmitMsg]);
 
   useEffect(() => {
     if (exam?.pdfPath) {
@@ -331,9 +393,7 @@ export function ExamRoom() {
       // Re-initialize forensic tracker with verified student identity & log entry
       if (sub?.id) {
         trackerRef.current = new ForensicsTracker(id!, sub.id);
-        if (sub.studentName) {
-          trackerRef.current.logJoin(sub.studentName, sub.studentRegNumber);
-        }
+        if (sub.isFinal) trackerRef.current.clearPersistedEvents();
       }
 
       if (questionsRes.data.questions?.length > 0) {
@@ -346,7 +406,7 @@ export function ExamRoom() {
     }
   };
 
-  const handleAnswerChange = useCallback((questionId: string, val: string) => {
+  const handleAnswerChange = useCallback((questionId: string, val: string, inputType?: string) => {
     setAnswers((prev) => {
       const next = { ...prev, [questionId]: val };
       try {
@@ -357,10 +417,10 @@ export function ExamRoom() {
 
     const qIdx = questions.findIndex((q) => q.id === questionId);
     const label = qIdx >= 0 ? `Question ${qIdx + 1}` : 'Question';
-    logForensicEvent(trackerRef.current?.analyzeTextChange(questionId, val, label));
+    logForensicEvent(trackerRef.current?.analyzeTextChange(questionId, val, label, inputType));
   }, [id, questions, logForensicEvent]);
 
-  const handleFreeformChange = useCallback((html: string) => {
+  const handleFreeformChange = useCallback((html: string, inputType?: string) => {
     setAnswers((prev) => {
       const next = { ...prev, freeform: html };
       try {
@@ -369,7 +429,7 @@ export function ExamRoom() {
       return next;
     });
 
-    logForensicEvent(trackerRef.current?.analyzeTextChange('freeform', html, 'Essay Answer'));
+    logForensicEvent(trackerRef.current?.analyzeTextChange('freeform', html, 'Essay Answer', inputType));
   }, [id, logForensicEvent]);
 
   const handleFinalSubmit = async () => {
@@ -423,6 +483,7 @@ export function ExamRoom() {
         } catch {}
       }
       setSubmission(data.submission);
+      trackerRef.current?.clearPersistedEvents();
     } catch (err: any) {
       alert(err.response?.data?.error || 'Failed to submit exam.');
     } finally {
@@ -492,7 +553,6 @@ export function ExamRoom() {
         setSubmission(response.data.submission);
         setSelectedFiles((current) => current.filter((pending) => pending !== file));
         setUploadSuccess(`Uploaded ${file.name}`);
-        logForensicEvent(trackerRef.current?.logFileAttach(file.name, file.size));
         uploadedCount += 1;
       } catch (err: any) {
         const message = err.response?.data?.error || err.message || 'Failed to upload file.';
@@ -629,6 +689,38 @@ export function ExamRoom() {
         onSelectNotice={setActiveNotice}
       />
 
+      {connectionNotice && (
+        <div
+          className={`proctor-banner-wrap exam-connection-banner exam-connection-banner--${connectionNotice}`}
+          role={connectionNotice === 'offline' ? 'alert' : 'status'}
+          aria-live={connectionNotice === 'offline' ? 'assertive' : 'polite'}
+        >
+          <div className="proctor-banner-inner">
+            <div className="proctor-banner-top">
+              <div className="proctor-banner-tag">
+                {connectionNotice === 'offline' ? <IconAlert size={14} /> : <IconCheck size={14} />}
+                <span>{connectionNotice === 'offline' ? 'Connection interrupted' : 'Connection restored'}</span>
+              </div>
+              {connectionNotice === 'restored' && (
+                <button
+                  type="button"
+                  className="proctor-banner-close"
+                  onClick={() => setConnectionNotice(null)}
+                  aria-label="Dismiss connection restored notice"
+                >
+                  <IconX size={15} />
+                </button>
+              )}
+            </div>
+            <p className="proctor-banner-text">
+              {connectionNotice === 'offline'
+                ? 'Connection to the exam server was lost. Keep the exam open; autosave will retry when the connection returns.'
+                : 'Your client is back online and connected to the exam server.'}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Violation Alert Banner */}
       {violationMsg && (
         <div className="exam-room-violation-banner">
@@ -736,6 +828,19 @@ export function ExamRoom() {
                     <span>{proc.title || proc.executable}</span>
                   </span>
                 ))}
+                {windowsPermittedApps.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={requestAgentPairing}
+                    disabled={!examActive || isRequestingAgentPairing}
+                    className="button button--outline"
+                    style={{ padding: '0.3rem 0.65rem', fontSize: '0.72rem' }}
+                  >
+                    {isRequestingAgentPairing
+                      ? 'Preparing monitor...'
+                      : agentPairing ? 'Renew Windows monitor code' : 'Pair Windows monitor'}
+                  </button>
+                )}
               </>
             ) : (
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.74rem', color: 'var(--color-text-muted)' }}>
@@ -846,6 +951,34 @@ export function ExamRoom() {
             </div>
           )}
         </div>
+      )}
+
+      {agentPairingError && (
+        <div role="alert" style={{ margin: '0.5rem 1rem', padding: '0.65rem 0.8rem', border: '1px solid var(--color-danger-border)', borderRadius: '0.6rem', color: 'var(--color-danger)', background: 'var(--color-danger-bg)', fontSize: '0.78rem' }}>
+          {agentPairingError}
+        </div>
+      )}
+      {agentPairing && (
+        <section
+          aria-label="Windows monitor pairing"
+          style={{ margin: '0.5rem 1rem', padding: '0.8rem 1rem', border: '1px solid var(--color-border)', borderRadius: '0.75rem', background: 'var(--color-surface)', color: 'var(--color-text)', fontSize: '0.78rem' }}
+        >
+          <strong style={{ color: 'var(--color-navy)' }}>Windows monitor pairing code</strong>
+          <p style={{ margin: '0.35rem 0 0.55rem', color: 'var(--color-text-muted)' }}>
+            Start the school-provided Windows agent, then enter this API URL and code in its console. The code expires at{' '}
+            {new Date(agentPairing.expiresAt).toLocaleTimeString()} and can be used once.
+          </p>
+          <div style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', gap: '0.4rem 0.75rem', alignItems: 'center' }}>
+            <span>API URL</span>
+            <code style={{ overflowWrap: 'anywhere' }}>{agentPairing.apiBaseUrl}</code>
+            <span>Code</span>
+            <code style={{ fontSize: '1.05rem', fontWeight: 800, letterSpacing: '0.18em' }}>{agentPairing.code}</code>
+          </div>
+          <p style={{ margin: '0.6rem 0 0', color: 'var(--color-text-muted)' }}>
+            The user-mode agent observes permitted app processes and file-system changes in Documents, Desktop, and Downloads.
+            It never reads file contents; file changes are un-attributed and may be unrelated to a permitted app.
+          </p>
+        </section>
       )}
 
       {/* Main Body — resizable split pane */}

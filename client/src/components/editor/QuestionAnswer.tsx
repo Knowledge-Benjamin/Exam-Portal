@@ -2,15 +2,16 @@ import { useEditor, EditorContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Underline from '@tiptap/extension-underline';
 import Placeholder from '@tiptap/extension-placeholder';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import type { Question } from '../../types';
 import { EditorToolbar } from './EditorToolbar';
+import { PastedTextMark } from './PastedTextMark';
 
 interface QuestionAnswerProps {
   question: Question;
   index: number;
   value: string;
-  onChange: (questionId: string, value: string) => void;
+  onChange: (questionId: string, value: string, inputType?: string) => void;
   readOnly?: boolean;
 }
 
@@ -24,7 +25,7 @@ function MCQAnswer({
 }: {
   question: Question;
   value: string;
-  onChange: (v: string) => void;
+  onChange: (v: string, inputType?: string) => void;
   readOnly?: boolean;
 }) {
   const options: string[] = question.options ?? [];
@@ -71,16 +72,22 @@ function ShortAnswer({
   value,
   onChange,
   readOnly,
+  answerId,
+  answerLabel,
 }: {
   value: string;
-  onChange: (v: string) => void;
+  onChange: (v: string, inputType?: string) => void;
   readOnly?: boolean;
+  answerId: string;
+  answerLabel: string;
 }) {
   return (
     <input
       type="text"
+      data-answer-id={answerId}
+      data-answer-label={answerLabel}
       value={value}
-      onChange={(e) => onChange(e.target.value)}
+      onChange={(e) => onChange(e.target.value, (e.nativeEvent as InputEvent).inputType)}
       readOnly={readOnly}
       placeholder="Type your answer here..."
       className="w-full mt-4 bg-white border border-[#e2e8f0] text-[#1a2654] placeholder-[#94a3b8] rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-[#2563eb] focus:ring-2 focus:ring-[#2563eb]/15 transition-all shadow-xs"
@@ -94,23 +101,40 @@ function LongAnswer({
   value,
   onChange,
   readOnly,
+  answerId,
+  answerLabel,
 }: {
   value: string;
-  onChange: (v: string) => void;
+  onChange: (v: string, inputType?: string) => void;
   readOnly?: boolean;
+  answerId: string;
+  answerLabel: string;
 }) {
+  const inputTypeRef = useRef('');
   const editor = useEditor({
     extensions: [
       StarterKit,
       Underline,
       Placeholder.configure({ placeholder: 'Write your answer here...' }),
+      PastedTextMark,
     ],
     content: value || '',
     editable: !readOnly,
-    onUpdate: ({ editor }) => onChange(editor.getHTML()),
+    onUpdate: ({ editor }) => {
+      onChange(editor.getHTML(), inputTypeRef.current || undefined);
+      inputTypeRef.current = '';
+    },
     editorProps: {
+      handleDOMEvents: {
+        beforeinput: (_view, event) => {
+          inputTypeRef.current = (event as InputEvent).inputType;
+          return false;
+        },
+      },
       attributes: {
         class: 'essay-prose focus:outline-none min-h-[160px] p-4 text-[#1a2654] text-sm leading-relaxed bg-white',
+        'data-answer-id': answerId,
+        'data-answer-label': answerLabel,
       },
     },
   });
@@ -133,6 +157,7 @@ function LongAnswer({
         .essay-prose strong { font-weight: 700; color: #1a2654; }
         .essay-prose em { font-style: italic; }
         .essay-prose u { text-decoration: underline; }
+        .essay-prose mark[data-pasted="true"] { background: transparent !important; color: inherit !important; }
         .essay-prose p.is-editor-empty:first-child::before {
           content: attr(data-placeholder);
           float: left;
@@ -155,11 +180,14 @@ const TYPE_LABELS: Record<string, string> = {
 };
 
 export function QuestionAnswer({ question, index, value, onChange, readOnly = false }: QuestionAnswerProps) {
-  const handleChange = (v: string) => onChange(question.id, v);
+  const answerLabel = `Question ${index + 1} answer`;
+  const handleChange = (v: string, inputType?: string) => onChange(question.id, v, inputType);
 
   return (
     <div
       id={`question-${question.id}`}
+      data-question-id={question.id}
+      data-question-label={`Question ${index + 1}`}
       className="bg-white border border-[#e2e8f0] rounded-2xl overflow-hidden shadow-xs scroll-mt-4 mb-4"
     >
       {/* Question header */}
@@ -186,10 +214,10 @@ export function QuestionAnswer({ question, index, value, onChange, readOnly = fa
           <MCQAnswer question={question} value={value} onChange={handleChange} readOnly={readOnly} />
         )}
         {question.type === 'short_answer' && (
-          <ShortAnswer value={value} onChange={handleChange} readOnly={readOnly} />
+          <ShortAnswer value={value} onChange={handleChange} readOnly={readOnly} answerId={question.id} answerLabel={answerLabel} />
         )}
         {question.type === 'long_answer' && (
-          <LongAnswer value={value} onChange={handleChange} readOnly={readOnly} />
+          <LongAnswer value={value} onChange={handleChange} readOnly={readOnly} answerId={question.id} answerLabel={answerLabel} />
         )}
       </div>
     </div>

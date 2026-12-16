@@ -17,6 +17,14 @@ type RestoredJoinRequest = {
   wasApproved: boolean;
 };
 
+function formatOpeningCountdown(totalSeconds: number): string {
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  return [days, hours, minutes, seconds].map((value) => String(value).padStart(2, '0')).join(':');
+}
+
 export function ExamJoin() {
   const { token } = useParams<{ token: string }>();
   const navigate = useNavigate();
@@ -25,6 +33,9 @@ export function ExamJoin() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
   const [examTitle, setExamTitle] = useState('');
+  const [examAccessOpensAt, setExamAccessOpensAt] = useState<string | null>(null);
+  const [serverTimeOffsetMs, setServerTimeOffsetMs] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
   const [examInfoError, setExamInfoError] = useState('');
   const [requestCheckError, setRequestCheckError] = useState('');
   const [joinMode, setJoinMode] = useState<'pin' | 'manual'>('pin');
@@ -42,7 +53,15 @@ export function ExamJoin() {
   useEffect(() => {
     if (!token) return;
     axios.get(`/seb/join/${token}/info`)
-      .then(({ data }) => setExamTitle(data.examTitle))
+      .then(({ data }) => {
+        setExamTitle(data.examTitle);
+        setExamAccessOpensAt(typeof data.accessOpensAt === 'string' ? data.accessOpensAt : null);
+        const serverTime = typeof data.serverTime === 'string' ? Date.parse(data.serverTime) : NaN;
+        if (Number.isFinite(serverTime)) {
+          setServerTimeOffsetMs(serverTime - Date.now());
+          setNow(serverTime);
+        }
+      })
       .catch((err: unknown) => {
         const message = axios.isAxiosError(err)
           ? err.response?.data?.error || 'Unable to load exam information.'
@@ -50,6 +69,23 @@ export function ExamJoin() {
         setExamInfoError(message);
       });
   }, [token]);
+
+  useEffect(() => {
+    if (!examAccessOpensAt) return;
+    const opensAt = Date.parse(examAccessOpensAt);
+    if (!Number.isFinite(opensAt)) return;
+
+    const serverNow = Date.now() + serverTimeOffsetMs;
+    setNow(serverNow);
+    if (serverNow >= opensAt) return;
+
+    const interval = window.setInterval(() => {
+      const currentTime = Date.now() + serverTimeOffsetMs;
+      setNow(currentTime);
+      if (currentTime >= opensAt) window.clearInterval(interval);
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [examAccessOpensAt, serverTimeOffsetMs]);
 
   useEffect(() => {
     if (!token) return;
@@ -191,6 +227,12 @@ export function ExamJoin() {
 
   const pin = digits.join('');
   const isFull = pin.length === PIN_LENGTH && digits.every((d) => d !== '');
+  const accessOpensAtMs = examAccessOpensAt ? Date.parse(examAccessOpensAt) : NaN;
+  const secondsUntilAccess = Number.isFinite(accessOpensAtMs)
+    ? Math.max(0, Math.ceil((accessOpensAtMs - now) / 1000))
+    : 0;
+  const showOpeningCountdown = Number.isFinite(accessOpensAtMs) && secondsUntilAccess > 0;
+  const openingCountdown = formatOpeningCountdown(secondsUntilAccess);
 
   const focusAt = useCallback((index: number) => {
     const el = inputRefs.current[Math.max(0, Math.min(PIN_LENGTH - 1, index))];
@@ -343,6 +385,22 @@ export function ExamJoin() {
               ? 'Exam information is unavailable. Confirm this link with your supervisor.'
               : 'Loading exam information…'}
         </p>
+        {showOpeningCountdown && (
+          <div
+            className="exam-join-countdown"
+            role="timer"
+            aria-label={`Exam access opens in ${openingCountdown}`}
+          >
+            <span className="exam-join-countdown-label">Exam access opens in</span>
+            <strong>{openingCountdown}</strong>
+            <span className="exam-join-countdown-units" aria-hidden="true">
+              <span>Days</span>
+              <span>Hours</span>
+              <span>Minutes</span>
+              <span>Seconds</span>
+            </span>
+          </div>
+        )}
         <p className="exam-join-sub">
           Enter your 6-digit PIN from the student portal
         </p>

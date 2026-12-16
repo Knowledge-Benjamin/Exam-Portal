@@ -7,10 +7,11 @@ import Placeholder from '@tiptap/extension-placeholder';
 import Typography from '@tiptap/extension-typography';
 import type { Exam, Submission } from '../../types';
 import { EditorToolbar } from './EditorToolbar';
+import { PastedTextMark } from './PastedTextMark';
 
 interface ExamEditorProps {
   content: string;
-  onChange: (html: string) => void;
+  onChange: (html: string, inputType?: string) => void;
   exam: Exam;
   submission: Submission | null;
   readOnly?: boolean;
@@ -21,6 +22,7 @@ const A4_PAGE_HEIGHT = 1123;
 export function ExamEditor({ content, onChange, exam, submission, readOnly = false }: ExamEditorProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const paperRef = useRef<HTMLDivElement>(null);
+  const inputTypeRef = useRef('');
   const [pageInfo, setPageInfo] = useState({ currentPage: 1, totalPages: 1 });
   const examDate = new Date(exam.startTime);
   const scheduledDate = Number.isNaN(examDate.getTime())
@@ -38,6 +40,7 @@ export function ExamEditor({ content, onChange, exam, submission, readOnly = fal
       Underline,
       TextAlign.configure({ types: ['heading', 'paragraph'] }),
       Typography,
+      PastedTextMark,
       Placeholder.configure({
         placeholder: 'Begin your answer here. Your work is autosaved continuously.',
       }),
@@ -45,13 +48,22 @@ export function ExamEditor({ content, onChange, exam, submission, readOnly = fal
     content,
     editable: !readOnly,
     onUpdate: ({ editor }) => {
-      onChange(editor.getHTML());
+      onChange(editor.getHTML(), inputTypeRef.current || undefined);
+      inputTypeRef.current = '';
     },
     editorProps: {
+      handleDOMEvents: {
+        beforeinput: (_view, event) => {
+          inputTypeRef.current = (event as InputEvent).inputType;
+          return false;
+        },
+      },
       attributes: {
         class: 'exam-prose exam-answer-sheet-editor focus:outline-none',
         'aria-label': 'Examination answer sheet',
         spellcheck: 'true',
+        'data-answer-id': 'freeform',
+        'data-answer-label': 'Exam answer sheet',
       },
     },
   });
@@ -323,6 +335,7 @@ export function ExamEditor({ content, onChange, exam, submission, readOnly = fal
         .exam-answer-sheet-editor strong { color: #172d4a; font-weight: 700; }
         .exam-answer-sheet-editor em { font-style: italic; }
         .exam-answer-sheet-editor u { text-decoration: underline; }
+        .exam-answer-sheet-editor mark[data-pasted="true"] { background: transparent !important; color: inherit !important; }
         .exam-answer-sheet-editor s { text-decoration: line-through; }
         .exam-answer-sheet-editor blockquote {
           margin: 1em 0;

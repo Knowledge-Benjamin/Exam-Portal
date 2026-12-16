@@ -5,6 +5,7 @@ import { DashboardLayout } from './components/layout/DashboardLayout';
 
 // Lazy loaded pages
 const DashboardHome = lazy(() => import('./pages/admin/DashboardHome').then(module => ({ default: module.DashboardHome })));
+const ExamOperations = lazy(() => import('./pages/admin/ExamOperations').then(module => ({ default: module.ExamOperations })));
 const CreateExam = lazy(() => import('./pages/admin/CreateExam').then(module => ({ default: module.CreateExam })));
 const ExamDetail = lazy(() => import('./pages/admin/ExamDetail').then(module => ({ default: module.ExamDetail })));
 const ExamMonitor = lazy(() => import('./pages/admin/ExamMonitor').then(module => ({ default: module.ExamMonitor })));
@@ -73,6 +74,10 @@ const router = createBrowserRouter([
       {
         path: '',
         element: <Suspense fallback={<LoadingFallback />}><DashboardHome /></Suspense>,
+      },
+      {
+        path: 'operations',
+        element: <Suspense fallback={<LoadingFallback />}><ExamOperations /></Suspense>,
       },
       {
         path: 'exams/create',

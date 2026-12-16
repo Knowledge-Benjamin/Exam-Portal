@@ -1,6 +1,6 @@
 import { db } from '../db/db';
 import { exams } from '../db/schema';
-import { eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { Server as SocketIOServer } from 'socket.io';
 
 export interface SchedulableExam {
@@ -98,11 +98,14 @@ class ExamScheduler {
    * Execute closure: updates DB, notifies sockets, cleans up memory.
    */
   public async executeAutoClose(examId: string): Promise<void> {
-    // Update DB status to 'closed' only if still 'active'
     const [closed] = await db
       .update(exams)
       .set({ status: 'closed', updatedAt: new Date() })
-      .where(eq(exams.id, examId))
+      .where(and(
+        eq(exams.id, examId),
+        eq(exams.status, 'active'),
+        sql`${exams.endTime} + (${exams.windowBufferMinutes} * interval '1 minute') <= now()`,
+      ))
       .returning();
 
     if (closed) {
@@ -118,12 +121,26 @@ class ExamScheduler {
 
       // Cleanup socket room tracking data
       try {
-        const { cleanupExamRoomData } = await import('../socket/handlers');
-        cleanupExamRoomData(examId);
+        const { cleanupExamRoomPresence } = await import('../socket/handlers');
+        cleanupExamRoomPresence(examId);
       } catch {
         // Socket handlers cleanup non-fatal
       }
+      return;
     }
+
+    const [stillActive] = await db
+      .select({
+        id: exams.id,
+        endTime: exams.endTime,
+        windowBufferMinutes: exams.windowBufferMinutes,
+        status: exams.status,
+      })
+      .from(exams)
+      .where(and(eq(exams.id, examId), eq(exams.status, 'active')))
+      .limit(1);
+
+    if (stillActive) this.schedule(stillActive);
   }
 
   /**

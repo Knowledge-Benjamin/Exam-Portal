@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { api } from '../../api';
 import type { ExamWithGateUrl, SebSettings } from '../../types';
-import { formatDate, formatDuration, toDatetimeLocal } from '../../utils/formatters';
+import { formatDateTimeCompact, formatDuration, toDatetimeLocal } from '../../utils/formatters';
 import { SebSettingsConfig } from '../../components/admin/SebSettingsConfig';
 import { ExamWorkspaceNav } from '../../components/admin/ExamWorkspaceNav';
 import { ExamStepper } from '../../components/admin/ExamStepper';
@@ -583,12 +583,22 @@ export function ExamDetail() {
           ) : (
             <div className="detail-settings-list">
               <div className="detail-setting-row">
-                <span className="detail-setting-key">Schedule</span>
+                <span className="detail-setting-key">Starts</span>
                 <span className="detail-setting-val">
-                  {formatDate(exam.startTime)}&ensp;·&ensp;{formatDuration(exam.durationMinutes)}
+                  {formatDateTimeCompact(exam.startTime)}
+                </span>
+              </div>
+              <div className="detail-setting-row">
+                <span className="detail-setting-key">Ends</span>
+                <span className="detail-setting-val">{formatDateTimeCompact(exam.endTime)}</span>
+              </div>
+              <div className="detail-setting-row">
+                <span className="detail-setting-key">Duration</span>
+                <span className="detail-setting-val">
+                  {formatDuration(exam.durationMinutes)}
                   {(exam.windowBufferMinutes ?? 0) > 0 && (
                     <span className="text-muted" style={{ fontSize: '0.82rem', marginLeft: '0.4rem' }}>
-                      +{exam.windowBufferMinutes}min buffer
+                      +{exam.windowBufferMinutes}min access buffer
                     </span>
                   )}
                 </span>

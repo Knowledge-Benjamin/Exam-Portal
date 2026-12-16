@@ -219,6 +219,23 @@ export const examRoomEvents = pgTable('exam_room_events', {
   };
 });
 
+export interface NativeAgentProcessSetting {
+  executable: string;
+  path?: string;
+  title?: string;
+}
+
+export const nativeAgentPairings = pgTable('native_agent_pairings', {
+  codeHash: text('code_hash').primaryKey(),
+  submissionId: uuid('submission_id').notNull().references(() => submissions.id, { onDelete: 'cascade' }),
+  examId: uuid('exam_id').notNull().references(() => exams.id, { onDelete: 'cascade' }),
+  permittedProcesses: jsonb('permitted_processes').$type<NativeAgentProcessSetting[]>().notNull(),
+  apiBaseUrl: text('api_base_url').notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+}, (table) => ({
+  expiresAtIdx: index('native_agent_pairings_expires_at_idx').on(table.expiresAt),
+}));
+
 export const refreshTokens = pgTable('refresh_tokens', {
   id: uuid('id').primaryKey().defaultRandom(),
   userId: uuid('user_id')

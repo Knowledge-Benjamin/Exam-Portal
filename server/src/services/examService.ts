@@ -1,4 +1,4 @@
-import { eq, and, asc, isNull, isNotNull } from 'drizzle-orm';
+import { eq, and, asc, isNull, isNotNull, ne } from 'drizzle-orm';
 import { db } from '../db/db';
 import { exams, questions, submissions, examRoomEvents } from '../db/schema';
 import { AppError } from '../middleware/errorHandler';
@@ -149,7 +149,19 @@ export async function updateExam(
   }>,
   role?: string,
 ) {
-  const exam = await assertExamOwner(examId, userId, role);
+  const isScheduleEdit = data.startTime !== undefined
+    || data.durationMinutes !== undefined
+    || data.windowBufferMinutes !== undefined;
+  let exam: NonNullable<Awaited<ReturnType<typeof getExamById>>>;
+  if (isScheduleEdit) {
+    const [existing] = await db.select().from(exams).where(eq(exams.id, examId));
+    if (!existing) throw new AppError(404, 'Exam not found');
+    if (role !== 'admin' && existing.teacherId !== userId) throw new AppError(403, 'Access denied');
+    exam = existing;
+  } else {
+    exam = await assertExamOwner(examId, userId, role);
+  }
+
   if (exam.status === 'closed') {
     throw new AppError(400, 'Cannot edit a closed exam');
   }
@@ -157,28 +169,38 @@ export async function updateExam(
   const updates: Record<string, unknown> = { updatedAt: new Date() };
   if (data.title) updates.title = data.title;
   if (data.description !== undefined) updates.description = data.description;
-  if (data.durationMinutes) updates.durationMinutes = data.durationMinutes;
+  if (data.durationMinutes !== undefined) updates.durationMinutes = data.durationMinutes;
   if (data.windowBufferMinutes !== undefined) updates.windowBufferMinutes = data.windowBufferMinutes;
   if (data.sebConfigKey !== undefined) updates.sebConfigKey = data.sebConfigKey;
   if (data.allowFileUpload !== undefined) updates.allowFileUpload = data.allowFileUpload;
   if (data.assessmentType !== undefined) updates.assessmentType = data.assessmentType;
   if (data.weightPercentage !== undefined) updates.weightPercentage = String(data.weightPercentage);
   if (data.sebSettings !== undefined) updates.sebSettings = data.sebSettings;
-  if (data.startTime) {
-    const start = new Date(data.startTime);
+  if (data.startTime !== undefined || data.durationMinutes !== undefined) {
+    const start = data.startTime !== undefined ? new Date(data.startTime) : exam.startTime;
     const duration = data.durationMinutes ?? exam.durationMinutes;
-    updates.startTime = start;
+    if (data.startTime !== undefined) updates.startTime = start;
     updates.endTime = new Date(start.getTime() + duration * 60 * 1000);
   }
 
   const [updated] = await db
     .update(exams)
     .set(updates as any)
-    .where(eq(exams.id, examId))
+    .where(and(eq(exams.id, examId), ne(exams.status, 'closed')))
     .returning();
 
-  if (updated.status === 'active' && (updates.startTime || updates.durationMinutes || updates.windowBufferMinutes)) {
+  if (!updated) {
+    throw new AppError(409, 'The exam was closed before these changes could be saved.');
+  }
+
+  if (updated.status === 'active' && (
+    updates.startTime !== undefined
+    || updates.durationMinutes !== undefined
+    || updates.windowBufferMinutes !== undefined
+  )) {
     examScheduler.reschedule(updated);
+    const { rescheduleExamRoomTimer } = await import('../socket/handlers');
+    rescheduleExamRoomTimer(updated);
   }
 
   return updated;

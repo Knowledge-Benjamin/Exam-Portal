@@ -7,96 +7,40 @@ interface ForensicsTimelineProps {
   events?: ForensicEvent[] | null;
   studentName: string;
   studentRegNumber: string;
-  submissionFileName?: string | null;
-  submissionFileSize?: number | null;
   answers?: Record<string, string> | null;
-  createdAt?: string | null;
-  submittedAt?: string | null;
 }
 
 export function ForensicsTimeline({
   events,
   studentName,
   studentRegNumber,
-  submissionFileName,
-  submissionFileSize,
   answers = {},
-  createdAt,
-  submittedAt,
 }: ForensicsTimelineProps) {
-  const [filter, setFilter] = useState<'all' | 'spikes' | 'apps'>('all');
-
-  // Build synthesized baseline timeline if granular events are not recorded (e.g. legacy/rejoined sessions)
-  let timeline: ForensicEvent[] = Array.isArray(events) && events.length > 0 ? [...events] : [];
-
-  if (timeline.length === 0) {
-    const baseTime = createdAt ? new Date(createdAt).getTime() : Date.now() - 3600000;
-    timeline.push({
-      id: 'synth_1',
-      type: 'join',
-      timestamp: new Date(baseTime).toISOString(),
-      title: 'Joined Examination Room',
-      description: `Verified in Safe Exam Browser from secure session.`,
-      severity: 'normal',
-    });
-
-    // Synthesize question writing progress
-    let offsetMin = 8;
-    if (answers) {
-      Object.entries(answers).forEach(([qKey, content], idx) => {
-        if (!content || qKey === 'freeformPlain') return;
-        const words = countWords(content);
-        if (words > 0) {
-          const qTime = new Date(baseTime + offsetMin * 60000).toISOString();
-          timeline.push({
-            id: `synth_q_${idx}`,
-            type: 'keystroke_milestone',
-            timestamp: qTime,
-            title: `Wrote ${words} words in ${qKey === 'freeform' ? 'Essay Answer' : `Question ${idx + 1}`}`,
-            description: `Consistent cadence recorded across session intervals.`,
-            severity: 'normal',
-            metadata: { wordCount: words },
-          });
-          offsetMin += 14;
-        }
-      });
-    }
-
-    if (submissionFileName) {
-      timeline.push({
-        id: 'synth_file',
-        type: 'file_attach',
-        timestamp: new Date(baseTime + (offsetMin + 5) * 60000).toISOString(),
-        title: `Attached Solution File`,
-        description: `Uploaded solution attachment: ${submissionFileName}`,
-        severity: 'info',
-        metadata: { fileName: submissionFileName, fileSize: submissionFileSize || undefined },
-      });
-    }
-
-    if (submittedAt) {
-      timeline.push({
-        id: 'synth_submit',
-        type: 'submission_completed',
-        timestamp: new Date(submittedAt).toISOString(),
-        title: 'Final Examination Submission Confirmed',
-        description: `Completed and signed all exam sections.`,
-        severity: 'normal',
-      });
-    }
-  }
+  const [filter, setFilter] = useState<'all' | 'spikes' | 'activity'>('all');
+  const timeline: ForensicEvent[] = Array.isArray(events) ? [...events] : [];
 
   // Sort timeline chronologically
   timeline.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
 
   // Metrics computation
   const spikeCount = timeline.filter((e) => e.type === 'abnormal_paste').length;
-  const appSwitchCount = timeline.filter((e) => e.type === 'app_switch' || e.type === 'window_blur').length;
-  const totalWords = Object.values(answers || {}).reduce((acc, curr) => acc + countWords(curr), 0);
+  const activityEventCount = timeline.filter((event) =>
+    ['app_switch', 'window_blur', 'permitted_app_opened', 'permitted_app_closed', 'permitted_app_observed'].includes(event.type),
+  ).length;
+  const totalWords = Object.entries(answers || {}).reduce(
+    (acc, [key, value]) => key === 'freeformPlain' ? acc : acc + countWords(value),
+    0,
+  );
 
   const filteredTimeline = timeline.filter((e) => {
     if (filter === 'spikes') return e.type === 'abnormal_paste';
-    if (filter === 'apps') return e.type === 'app_switch' || e.type === 'window_blur';
+    if (filter === 'activity') return [
+      'app_switch',
+      'window_blur',
+      'permitted_app_opened',
+      'permitted_app_closed',
+      'permitted_app_observed',
+    ].includes(e.type);
     return true;
   });
 
@@ -111,18 +55,21 @@ export function ForensicsTimeline({
               Examinee: <strong style={{ color: 'var(--color-navy)' }}>{studentName}</strong> ({studentRegNumber})
             </div>
           </div>
-          {spikeCount > 0 ? (
-            <span className="forensics-alert-tag is-flagged">
-              <IconAlert size={14} />
-              <span>{spikeCount} Abnormal Spike{spikeCount !== 1 ? 's' : ''} Detected</span>
+          <span className={`forensics-alert-tag ${spikeCount > 0 ? 'is-flagged' : ''}`}>
+            {spikeCount > 0 && <IconAlert size={14} />}
+            <span>
+              {spikeCount > 0
+                ? `${spikeCount} heuristic flag${spikeCount !== 1 ? 's' : ''} for review`
+                : 'No heuristic flags recorded'}
             </span>
-          ) : (
-            <span className="forensics-alert-tag is-clean">
-              <IconCheck size={14} />
-              <span>Verified Clean Session</span>
-            </span>
-          )}
+          </span>
         </div>
+
+        <p style={{ fontSize: '0.78rem', lineHeight: 1.5, color: 'var(--color-text-muted)', margin: '0.8rem 0 0' }}>
+          These are browser-observed signals and heuristic flags, not proof of misconduct. The browser cannot identify
+          which external app supplied clipboard text. Native process and file observations are user-mode telemetry that can be interrupted or modified;
+          file changes are not attributed to an application. Missing events do not prove that no activity occurred.
+        </p>
 
         {/* Quick Stat Tiles */}
         <div className="forensics-stats">
@@ -141,17 +88,17 @@ export function ForensicsTimeline({
           </div>
 
           <div className="forensics-stat-tile">
-            <span className="forensics-stat-label">Permitted App Switches</span>
-            <div className="forensics-stat-val text-blue">{appSwitchCount}</div>
-            <span className="forensics-stat-sub">Focus transition logs</span>
+            <span className="forensics-stat-label">App / focus activity</span>
+            <div className="forensics-stat-val text-blue">{activityEventCount}</div>
+            <span className="forensics-stat-sub">Browser and local process observations</span>
           </div>
 
           <div className="forensics-stat-tile">
-            <span className="forensics-stat-label">Integrity Status</span>
-            <div className="forensics-stat-val" style={{ fontSize: '0.92rem', color: spikeCount > 0 ? 'var(--color-danger)' : 'var(--color-success)' }}>
-              {spikeCount > 0 ? 'Requires Review' : 'Honorable'}
+            <span className="forensics-stat-label">Telemetry</span>
+            <div className="forensics-stat-val" style={{ fontSize: '0.92rem' }}>
+              {timeline.length > 0 ? 'Events recorded' : 'No events recorded'}
             </div>
-            <span className="forensics-stat-sub">Disciplinary standing</span>
+            <span className="forensics-stat-sub">Not an integrity verdict</span>
           </div>
         </div>
 
@@ -174,10 +121,10 @@ export function ForensicsTimeline({
             </button>
             <button
               type="button"
-              onClick={() => setFilter('apps')}
-              className={`dash-tab-btn ${filter === 'apps' ? 'active' : ''}`}
+              onClick={() => setFilter('activity')}
+              className={`dash-tab-btn ${filter === 'activity' ? 'active' : ''}`}
             >
-              App Switches ({appSwitchCount})
+              Apps and focus ({activityEventCount})
             </button>
           </div>
         </div>
@@ -187,7 +134,9 @@ export function ForensicsTimeline({
       <div className="forensics-timeline-stream">
         {filteredTimeline.length === 0 ? (
           <p className="text-muted" style={{ textAlign: 'center', padding: '2rem 1rem' }}>
-            No events match this filter.
+            {timeline.length === 0
+              ? 'No forensic events were recorded for this submission. This does not establish that no activity occurred.'
+              : 'No events match this filter.'}
           </p>
         ) : (
           filteredTimeline.map((item, idx) => {
@@ -196,12 +145,16 @@ export function ForensicsTimeline({
             const isClipboard = item.type === 'clipboard_copy' ||
               item.type === 'clipboard_cut' ||
               item.type === 'clipboard_paste';
-            const isAppSwitch = item.type === 'app_switch' || item.type === 'window_blur';
+            const isProcessEvent = item.type === 'permitted_app_opened'
+              || item.type === 'permitted_app_closed'
+              || item.type === 'permitted_app_observed';
+            const isAppSwitch = item.type === 'app_switch' || item.type === 'window_blur' || isProcessEvent;
             const isSubmit = item.type === 'submission_completed';
-            const isFile = item.type === 'file_attach' || item.type === 'file_upload_started';
+            const isFile = item.type === 'file_attach' || item.type === 'file_upload_started' || item.type === 'file_change_observed';
             const isWhisper = item.type === 'proctor_whisper_received';
 
-            const timeStr = new Date(item.timestamp).toLocaleTimeString([], {
+            const eventDate = new Date(item.timestamp);
+            const timeStr = Number.isNaN(eventDate.getTime()) ? 'Unknown time' : eventDate.toLocaleTimeString([], {
               hour: '2-digit',
               minute: '2-digit',
               second: '2-digit',
@@ -248,13 +201,17 @@ export function ForensicsTimeline({
                         : isPolicyViolation
                         ? 'Security Policy'
                         : isAppSwitch
-                        ? 'App Switch'
+                        ? isProcessEvent ? 'Permitted app process' : 'Browser focus/visibility'
                         : isClipboard
                         ? 'Clipboard Activity'
                         : isSubmit
                         ? 'Submission'
                         : isFile
-                        ? item.type === 'file_upload_started' ? 'Upload Started' : 'File Upload'
+                        ? item.type === 'file_change_observed'
+                          ? 'Unattributed file change'
+                          : item.type === 'file_upload_started' ? 'Upload Started' : 'File Upload'
+                        : item.type === 'agent_status'
+                        ? 'Windows agent status'
                         : isWhisper
                         ? 'Proctor Whisper'
                         : 'Writing Progress'}
@@ -266,7 +223,7 @@ export function ForensicsTimeline({
 
                   {item.metadata?.pasteWordCount && (
                     <div className="forensics-spike-highlight">
-                      <strong>Forensic Alert:</strong> High-velocity buffer injection detected.
+                      <strong>Heuristic flag:</strong> A rapid word-count change was observed; this alone does not establish how the text was entered.
                       {item.metadata.pasteWordCount} words appeared in{' '}
                       {item.metadata.durationSeconds || '<2'}s.
                     </div>
@@ -277,6 +234,36 @@ export function ForensicsTimeline({
                       <IconFileText size={13} />
                       <span>{item.metadata.fileName}</span>
                     </div>
+                  )}
+                  {item.type === 'file_change_observed' && (
+                    <p className="forensics-card-desc">
+                      Observed in {item.metadata?.directory || 'a monitored user folder'}
+                      {item.metadata?.changeAction ? ` (${item.metadata.changeAction})` : ''}.
+                      {' '}No process attribution is available.
+                      {Array.isArray(item.metadata?.permittedAppsRunning) && item.metadata.permittedAppsRunning.length > 0
+                        ? ` Permitted app process(es) were running at the time: ${item.metadata.permittedAppsRunning.join(', ')}.`
+                        : ' No permitted app process was observed running at the time.'}
+                    </p>
+                  )}
+                  {item.metadata?.sourceLabel && (
+                    <p className="forensics-card-desc">
+                      <strong>Observed source/match:</strong> {item.metadata.sourceLabel}
+                    </p>
+                  )}
+                  {item.metadata?.locationLabel && (
+                    <p className="forensics-card-desc">
+                      <strong>Observed location:</strong> {item.metadata.locationLabel}
+                    </p>
+                  )}
+                  {isClipboard && typeof item.metadata?.clipboardText === 'string' && (
+                    <details style={{ marginTop: '0.75rem' }}>
+                      <summary style={{ cursor: 'pointer', fontWeight: 600 }}>
+                        View captured clipboard text ({item.metadata.clipboardText.length} characters)
+                      </summary>
+                      <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '18rem', overflow: 'auto', marginTop: '0.5rem' }}>
+                        {item.metadata.clipboardText || '(empty selection)'}
+                      </pre>
+                    </details>
                   )}
                 </div>
               </div>

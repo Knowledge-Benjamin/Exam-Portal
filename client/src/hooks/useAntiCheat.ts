@@ -2,8 +2,76 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 
 interface AntiCheatOptions {
   onViolation?: (type: string) => void;
-  onClipboardActivity?: (type: 'copy' | 'cut' | 'paste') => void;
+  onClipboardActivity?: (activity: ClipboardActivity) => void;
   allowExternalApps?: boolean;
+}
+
+export interface ClipboardActivity {
+  type: 'copy' | 'cut' | 'paste';
+  text: string;
+  locationLabel: string;
+  answerId?: string;
+  answerStart?: number;
+  inputType: string;
+  wasBlocked: boolean;
+  isTrusted: boolean;
+}
+
+function getTextOffset(root: HTMLElement, node: Node, offset: number): number | undefined {
+  if (!root.contains(node)) return undefined;
+  const range = document.createRange();
+  range.selectNodeContents(root);
+  range.setEnd(node, offset);
+  return range.toString().length;
+}
+
+function getClipboardActivity(
+  type: ClipboardActivity['type'],
+  event: ClipboardEvent,
+  wasBlocked: boolean,
+): ClipboardActivity {
+  const target = event.target instanceof Element ? event.target : null;
+  const answerElement = target?.closest<HTMLElement>('[data-answer-id]');
+  const questionElement = target?.closest<HTMLElement>('[data-question-label]');
+  const input = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
+    ? target
+    : null;
+  const selection = window.getSelection();
+  let text = '';
+  let answerStart: number | undefined;
+
+  if (type === 'paste') {
+    text = event.clipboardData?.getData('text/plain') ?? '';
+    if (input && input.selectionStart !== null) {
+      answerStart = input.selectionStart;
+    } else if (answerElement && selection?.anchorNode) {
+      answerStart = getTextOffset(answerElement, selection.anchorNode, selection.anchorOffset);
+    }
+  } else if (input && input.selectionStart !== null && input.selectionEnd !== null) {
+    text = input.value.slice(input.selectionStart, input.selectionEnd);
+    answerStart = input.selectionStart;
+  } else {
+    text = selection?.toString() ?? '';
+    if (answerElement && selection?.anchorNode) {
+      answerStart = getTextOffset(answerElement, selection.anchorNode, selection.anchorOffset);
+    }
+  }
+
+  const locationLabel = answerElement?.dataset.answerLabel
+    || (questionElement?.dataset.questionLabel
+      ? `${questionElement.dataset.questionLabel} prompt`
+      : 'Exam page selection');
+
+  return {
+    type,
+    text,
+    locationLabel,
+    answerId: type === 'paste' ? answerElement?.dataset.answerId : undefined,
+    answerStart: type === 'paste' ? answerStart : undefined,
+    inputType: type === 'paste' ? 'insertFromPaste' : type === 'cut' ? 'deleteByCut' : 'copy',
+    wasBlocked,
+    isTrusted: event.isTrusted,
+  };
 }
 
 /**
@@ -86,7 +154,6 @@ export function useAntiCheat(active: boolean, { onViolation, onClipboardActivity
         e.preventDefault();
         const activity = e.key === 'x' ? 'cut' : 'copy';
         report(activity);
-        onClipboardActivity?.(activity);
         return;
       }
       // Paste outside editable areas
@@ -94,7 +161,6 @@ export function useAntiCheat(active: boolean, { onViolation, onClipboardActivity
         if (!allowExternalApps) {
           e.preventDefault();
           report('paste');
-          onClipboardActivity?.('paste');
         }
         return;
       }
@@ -120,7 +186,7 @@ export function useAntiCheat(active: boolean, { onViolation, onClipboardActivity
         e.preventDefault();
         report('copy');
       }
-      onClipboardActivity?.('copy');
+      onClipboardActivity?.(getClipboardActivity('copy', e, !inAnswer));
     };
 
     const blockCut = (e: ClipboardEvent) => {
@@ -129,7 +195,7 @@ export function useAntiCheat(active: boolean, { onViolation, onClipboardActivity
         e.preventDefault();
         report('cut');
       }
-      onClipboardActivity?.('cut');
+      onClipboardActivity?.(getClipboardActivity('cut', e, !inAnswer));
     };
 
     const blockPaste = (e: ClipboardEvent) => {
@@ -138,7 +204,7 @@ export function useAntiCheat(active: boolean, { onViolation, onClipboardActivity
         e.preventDefault();
         report('paste');
       }
-      onClipboardActivity?.('paste');
+      onClipboardActivity?.(getClipboardActivity('paste', e, !allowed));
     };
 
     document.addEventListener('copy',  blockCopy,  true);

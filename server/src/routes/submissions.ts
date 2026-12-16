@@ -14,6 +14,7 @@ import {
   finalSubmit,
   getAllSubmissions,
   markSubmission,
+  reopenForcedSubmission,
 } from '../services/submissionService';
 import { getDriveCredentialsFromUser, getPdfStreamFromDrive } from '../services/driveService';
 import { downloadLimiter } from '../middleware/rateLimiter';
@@ -127,6 +128,28 @@ router.patch(
       });
 
       res.json({ submission: sub });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+// POST /api/submissions/:submissionId/reopen — reopen an ungraded timer-forced attempt
+router.post(
+  '/:submissionId/reopen',
+  requireAuth,
+  requireRole('teacher', 'admin'),
+  async (req: Request<{ submissionId: string }>, res: Response, next: NextFunction) => {
+    try {
+      const submission = await getSubmissionById(req.params.submissionId);
+      if (!submission) {
+        res.status(404).json({ error: 'Submission not found' });
+        return;
+      }
+
+      await assertExamOwner(submission.examId, req.user!.sub, req.user!.role);
+      const reopened = await reopenForcedSubmission(submission.id);
+      res.json({ submission: reopened });
     } catch (err) {
       next(err);
     }

@@ -8,6 +8,7 @@ export interface ForensicEvent {
   type:
     | 'join'
     | 'reconnect'
+    | 'left'
     | 'keystroke_milestone'
     | 'abnormal_paste'
     | 'app_switch'
@@ -20,6 +21,11 @@ export interface ForensicEvent {
     | 'policy_violation'
     | 'proctor_whisper_received'
     | 'proctor_broadcast_received'
+    | 'permitted_app_opened'
+    | 'permitted_app_closed'
+    | 'permitted_app_observed'
+    | 'file_change_observed'
+    | 'agent_status'
     | 'submission_completed';
   timestamp: string;
   title: string;
@@ -28,15 +34,48 @@ export interface ForensicEvent {
   metadata?: {
     questionId?: string;
     questionLabel?: string;
+    answerId?: string;
+    answerStart?: number;
     wordCount?: number;
     charCount?: number;
+    clipboardText?: string;
+    sourceLabel?: string;
+    locationLabel?: string;
+    matchedCopyEventId?: string;
+    inputType?: string;
+    wasBlocked?: boolean;
+    isTrusted?: boolean;
     pasteWordCount?: number;
     durationSeconds?: number;
     appName?: string;
     fileName?: string;
     fileSize?: number;
     speedWpm?: number;
+    processId?: number;
+    directory?: string;
+    changeAction?: string;
+    attribution?: string;
+    permittedAppsRunning?: string[];
+    permittedExecutables?: string[];
+    monitoredDirectories?: string[];
+    elevation?: string;
+    agentObservedAt?: string;
+    source?: string;
   };
+}
+
+export interface ClipboardActivityDetails {
+  text: string;
+  locationLabel: string;
+  answerId?: string;
+  answerStart?: number;
+  inputType: string;
+  wasBlocked: boolean;
+  isTrusted: boolean;
+}
+
+function normalizeClipboardText(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
 }
 
 export function countWords(text: string): number {
@@ -106,6 +145,22 @@ export class ForensicsTracker {
     return [...this.events];
   }
 
+  public acknowledgeEvents(eventIds: string[]): void {
+    if (eventIds.length === 0) return;
+    const acknowledged = new Set(eventIds);
+    this.events = this.events.filter((event) => !acknowledged.has(event.id));
+    this.persist();
+  }
+
+  public clearPersistedEvents(): void {
+    this.events = [];
+    try {
+      localStorage.removeItem(this.storageKey);
+    } catch (error) {
+      console.warn('[forensics] Could not clear local event cache:', error);
+    }
+  }
+
   public recordEvent(
     type: ForensicEvent['type'],
     title: string,
@@ -135,6 +190,7 @@ export class ForensicsTracker {
     questionId: string,
     newText: string,
     questionLabel: string = 'Question',
+    inputType?: string,
   ): ForensicEvent | null {
     const now = Date.now();
     const prevWords = this.lastQuestionWordCounts.get(questionId) || 0;
@@ -160,6 +216,7 @@ export class ForensicsTracker {
           wordCount: currentWords,
           pasteWordCount: wordDiff,
           durationSeconds: Math.round(timeDeltaMs / 1000),
+          inputType,
         },
       );
     }
@@ -177,11 +234,54 @@ export class ForensicsTracker {
           questionId,
           questionLabel,
           wordCount: currentWords,
+          inputType,
         },
       );
     }
 
     return null;
+  }
+
+  public logClipboardActivity(
+    type: 'copy' | 'cut' | 'paste',
+    details: ClipboardActivityDetails,
+  ): ForensicEvent {
+    const { text, locationLabel, answerId, answerStart, inputType, wasBlocked, isTrusted } = details;
+    const matchingCopy = type === 'paste'
+      ? [...this.events].reverse().find((event) =>
+        event.type === 'clipboard_copy'
+        && typeof event.metadata?.clipboardText === 'string'
+        && normalizeClipboardText(event.metadata.clipboardText) === normalizeClipboardText(text),
+      )
+      : undefined;
+    const sourceLabel = type === 'paste'
+      ? matchingCopy
+        ? `Exact normalized match with a copy recorded at ${matchingCopy.metadata?.sourceLabel || 'an unknown exam location'}`
+        : 'No matching copy was recorded in the exam portal; source is unknown'
+      : locationLabel;
+    const action = type === 'copy' ? 'copied' : type === 'cut' ? 'cut' : 'pasted';
+    const target = type === 'paste' ? ` into ${locationLabel}` : ` from ${locationLabel}`;
+    const status = wasBlocked ? ' The browser blocked the operation.' : '';
+
+    return this.recordEvent(
+      type === 'copy' ? 'clipboard_copy' : type === 'cut' ? 'clipboard_cut' : 'clipboard_paste',
+      `${type === 'copy' ? 'Copy' : type === 'cut' ? 'Cut' : 'Paste'} activity recorded`,
+      `Examinee ${action} ${countWords(text)} words (${text.length} characters)${target}.${status}`,
+      wasBlocked ? 'warning' : 'info',
+      {
+        clipboardText: text,
+        charCount: text.length,
+        wordCount: countWords(text),
+        sourceLabel,
+        locationLabel,
+        answerId,
+        answerStart,
+        matchedCopyEventId: matchingCopy?.id,
+        inputType,
+        wasBlocked,
+        isTrusted,
+      },
+    );
   }
 
   public logJoin(studentName: string, regNumber?: string): ForensicEvent {

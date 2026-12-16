@@ -89,6 +89,7 @@ export interface Submission {
   studentRegNumber: string;
   answers: Record<string, string> & { freeformPlain?: string };
   isFinal: boolean;
+  forcedSubmit?: boolean;
   submittedAt?: string;
   marksAwarded?: number;
   teacherNote?: string;

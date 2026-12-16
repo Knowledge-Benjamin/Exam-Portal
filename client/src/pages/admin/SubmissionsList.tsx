@@ -1,13 +1,23 @@
-import { useState, useEffect } from 'react';
-import { useParams } from 'react-router-dom';
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { Link, useParams } from 'react-router-dom';
 import DOMPurify from 'dompurify';
 import { zipSync } from 'fflate';
 import { api } from '../../api';
 import type { Exam, Submission, Question } from '../../types';
-import { formatDate } from '../../utils/formatters';
+import { formatDateTimeCompact } from '../../utils/formatters';
 import { useSubmissionStatus } from '../../hooks/useSubmissionStatus';
 import { ExamWorkspaceNav } from '../../components/admin/ExamWorkspaceNav';
 import { ForensicsTimeline } from '../../components/admin/ForensicsTimeline';
+import {
+  IconActivity,
+  IconAlert,
+  IconCheck,
+  IconClipboard,
+  IconDownload,
+  IconFileText,
+  IconRefresh,
+  IconX,
+} from '../../components/ui/Icons';
 
 type ExamJoinRequest = {
   id: string;
@@ -32,11 +42,76 @@ const escapeHtml = (str: string) =>
 // Sanitize HTML to prevent XSS attacks while preserving formatting
 const sanitizeHtml = (html: string): string => {
   return DOMPurify.sanitize(html, {
-    ALLOWED_TAGS: ['b', 'i', 'em', 'strong', 'u', 'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'blockquote', 'br', 'code', 'pre', 'div'],
-    ALLOWED_ATTR: [],
+    ALLOWED_TAGS: ['b', 'i', 'em', 'strong', 'u', 'mark', 'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'blockquote', 'br', 'code', 'pre', 'div'],
+    ALLOWED_ATTR: ['data-pasted'],
     KEEP_CONTENT: true,
   });
 };
+
+function getPastedTextSegments(
+  answer: string,
+  answerId: string,
+  events: Submission['forensicsTimeline'],
+): Array<{ text: string; pasted: boolean }> {
+  const ranges = (events ?? [])
+    .filter((event) =>
+      event?.type === 'clipboard_paste'
+      && event.metadata?.answerId === answerId
+      && event.metadata?.wasBlocked !== true
+      && typeof event.metadata?.clipboardText === 'string'
+      && event.metadata.clipboardText.length > 0,
+    )
+    .map((event) => {
+      const pastedText = event.metadata.clipboardText as string;
+      const expectedStart = Number.isInteger(event.metadata.answerStart)
+        ? event.metadata.answerStart as number
+        : 0;
+      let start = answer.indexOf(pastedText);
+      while (start >= 0) {
+        const nextStart = answer.indexOf(pastedText, start + 1);
+        if (nextStart < 0 || Math.abs(nextStart - expectedStart) <= Math.abs(start - expectedStart)) break;
+        start = nextStart;
+      }
+      return start < 0 ? null : { start, end: start + pastedText.length };
+    })
+    .filter((range): range is { start: number; end: number } => range !== null)
+    .sort((a, b) => a.start - b.start);
+
+  const mergedRanges = ranges.reduce<Array<{ start: number; end: number }>>((merged, range) => {
+    const previous = merged[merged.length - 1];
+    if (previous && range.start <= previous.end) {
+      previous.end = Math.max(previous.end, range.end);
+    } else {
+      merged.push({ ...range });
+    }
+    return merged;
+  }, []);
+
+  const segments: Array<{ text: string; pasted: boolean }> = [];
+  let cursor = 0;
+  for (const range of mergedRanges) {
+    if (cursor < range.start) segments.push({ text: answer.slice(cursor, range.start), pasted: false });
+    segments.push({ text: answer.slice(range.start, range.end), pasted: true });
+    cursor = range.end;
+  }
+  if (cursor < answer.length) segments.push({ text: answer.slice(cursor), pasted: false });
+  return segments.length > 0 ? segments : [{ text: answer, pasted: false }];
+}
+
+function renderPlainAnswerHtml(answer: string, answerId: string, events: Submission['forensicsTimeline']): string {
+  return getPastedTextSegments(answer, answerId, events)
+    .map(({ text, pasted }) => pasted
+      ? `<mark data-pasted="true">${escapeHtml(text)}</mark>`
+      : escapeHtml(text))
+    .join('')
+    .replace(/\n/g, '<br>');
+}
+
+function formatSubmissionTime(value?: string | null): string {
+  if (!value) return 'Time unavailable';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? 'Time unavailable' : formatDateTimeCompact(date.toISOString());
+}
 
 export function SubmissionsList() {
   const { id } = useParams<{ id: string }>();
@@ -54,24 +129,40 @@ export function SubmissionsList() {
   const [isSaving, setIsSaving] = useState(false);
   const [joinRequests, setJoinRequests] = useState<ExamJoinRequest[]>([]);
   const [joinRequestError, setJoinRequestError] = useState('');
+  const [joinRequestsLoading, setJoinRequestsLoading] = useState(true);
   const [joinRequestsRouteMissing, setJoinRequestsRouteMissing] = useState(false);
   const [processingJoinRequestId, setProcessingJoinRequestId] = useState<string | null>(null);
   const [packagingSubmissionId, setPackagingSubmissionId] = useState<string | null>(null);
+  const [reopeningSubmissionId, setReopeningSubmissionId] = useState<string | null>(null);
+  const [submissionSearch, setSubmissionSearch] = useState('');
+  const [submissionFilter, setSubmissionFilter] = useState<'all' | 'needs-marking' | 'marked' | 'in-progress'>('all');
 
   // Track real-time submission status (active, left, submitted)
   const submissionStatusMap = useSubmissionStatus(id);
+  const finalizedStatusIdsRef = useRef<Set<string>>(new Set());
 
-  const fetchJoinRequests = async () => {
+  const fetchJoinRequests = async (showLoading = false) => {
+    if (showLoading) setJoinRequestsLoading(true);
     try {
       const { data } = await api.get(`/exams/${id}/join-requests`);
       setJoinRequests(data.requests);
       setJoinRequestError('');
     } catch (err: unknown) {
-      const message = typeof err === 'object' && err !== null && 'error' in err && typeof err.error === 'string'
+      const response = typeof err === 'object' && err !== null && 'response' in err ? err.response : null;
+      const responseData = typeof response === 'object' && response !== null && 'data' in response
+        ? response.data
+        : null;
+      const responseError = typeof responseData === 'object' && responseData !== null && 'error' in responseData
+        && typeof responseData.error === 'string'
+        ? responseData.error
+        : null;
+      const directError = typeof err === 'object' && err !== null && 'error' in err && typeof err.error === 'string'
         ? err.error
-        : typeof err === 'object' && err !== null && 'message' in err && typeof err.message === 'string'
-          ? err.message
-          : 'Unable to load candidate join requests.';
+        : null;
+      const directMessage = typeof err === 'object' && err !== null && 'message' in err && typeof err.message === 'string'
+        ? err.message
+        : null;
+      const message = responseError || directError || directMessage || 'Unable to load candidate join requests.';
       const routeMissing = typeof message === 'string'
         && message.includes('Route GET')
         && message.includes('/join-requests');
@@ -79,22 +170,20 @@ export function SubmissionsList() {
       setJoinRequestError(routeMissing
         ? 'The exam server is outdated: its candidate approval endpoint is missing. Ask the administrator to redeploy the latest server before using manual approval.'
         : `Unable to load candidate join requests: ${message}`);
+    } finally {
+      setJoinRequestsLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchData();
-  }, [id]);
-
-  useEffect(() => {
-    fetchJoinRequests();
+    void fetchJoinRequests(true);
     const interval = window.setInterval(() => {
       if (!joinRequestsRouteMissing) void fetchJoinRequests();
     }, 5000);
     return () => window.clearInterval(interval);
   }, [id, joinRequestsRouteMissing]);
 
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
     try {
       const [examRes, qRes, subRes] = await Promise.all([
         api.get(`/exams/${id}`),
@@ -103,15 +192,36 @@ export function SubmissionsList() {
       ]);
       setExam(examRes.data.exam);
       setQuestions(qRes.data.questions);
-      setSubmissions(subRes.data.submissions);
+      const loadedSubmissions: Submission[] = subRes.data.submissions;
+      setSubmissions(loadedSubmissions);
+      setSelectedSubmission((current) => current
+        ? loadedSubmissions.find((submission) => submission.id === current.id) ?? current
+        : null);
     } catch (err: any) {
       setError('Failed to load submissions data');
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [id]);
+
+  useEffect(() => {
+    void fetchData();
+  }, [fetchData]);
+
+  useEffect(() => {
+    const newlyFinalized = Object.entries(submissionStatusMap).some(([submissionId, status]) => {
+      if (status !== 'submitted' && status !== 'auto_submitted') return false;
+      if (finalizedStatusIdsRef.current.has(submissionId)) return false;
+      finalizedStatusIdsRef.current.add(submissionId);
+      return true;
+    });
+    if (newlyFinalized) void fetchData();
+  }, [fetchData, submissionStatusMap]);
 
   const totalPossibleMarks = questions.reduce((sum, q) => sum + q.marks, 0);
+  const canResumeAttempts = Boolean(exam
+    && exam.status === 'active'
+    && Date.now() <= new Date(exam.endTime).getTime() + exam.windowBufferMinutes * 60 * 1000);
 
   const handleMarkSubmission = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -134,6 +244,28 @@ export function SubmissionsList() {
     }
   };
 
+  const handleReopenForcedSubmission = async (submission: Submission) => {
+    if (!window.confirm(
+      `Reopen ${submission.studentName}'s timer-forced submission?\n\nTheir saved answers and uploaded files will be kept. They must rejoin and request approval, and will continue against the exam's existing deadline; this does not add time.`,
+    )) return;
+
+    setReopeningSubmissionId(submission.id);
+    try {
+      const { data } = await api.post(`/submissions/${submission.id}/reopen`, {});
+      setSubmissions((current) =>
+        current.map((item) => item.id === submission.id ? { ...item, ...data.submission } : item),
+      );
+      setSelectedSubmission((current) =>
+        current?.id === submission.id ? { ...current, ...data.submission } : current,
+      );
+      alert('Attempt reopened. The student can rejoin and request approval to continue.');
+    } catch (err: any) {
+      alert(err.response?.data?.error || err.error || 'Could not reopen this submission. Check that the exam is still active and its deadline has not passed.');
+    } finally {
+      setReopeningSubmissionId(null);
+    }
+  };
+
   const handleDownloadPdf = async (sub: Submission, includeUploadedFile = false) => {
     const html2pdf = (await import('html2pdf.js')).default;
     const isFreeform = !!sub.answers?.freeform;
@@ -143,8 +275,9 @@ export function SubmissionsList() {
       ? examDate.toLocaleDateString(undefined, { day: '2-digit', month: 'long', year: 'numeric' })
       : '—';
     const submittedAt = sub.submittedAt ? new Date(sub.submittedAt) : null;
-    const submissionTime = submittedAt && !Number.isNaN(submittedAt.getTime())
-      ? submittedAt.toLocaleString(undefined, {
+    const hasValidSubmittedAt = submittedAt && !Number.isNaN(submittedAt.getTime());
+    const submissionTime = hasValidSubmittedAt
+      ? `${sub.forcedSubmit ? 'Automatically submitted by timer at ' : 'Submitted at '}${submittedAt.toLocaleString(undefined, {
         day: '2-digit',
         month: 'long',
         year: 'numeric',
@@ -152,7 +285,12 @@ export function SubmissionsList() {
         minute: '2-digit',
         second: '2-digit',
       })
-      : 'Not submitted';
+      }`
+      : sub.isFinal
+        ? sub.forcedSubmit
+          ? 'Automatically submitted by timer (submission time unavailable)'
+          : 'Submitted (submission time unavailable)'
+        : 'Not submitted';
     const assessmentLabel = exam?.assessmentType === 'coursework'
       ? 'Coursework'
       : exam?.assessmentType === 'final_exam'
@@ -166,7 +304,9 @@ export function SubmissionsList() {
     } else {
       contentHtml = questions.map((q, i) => {
         const ansRaw = sub.answers?.[q.id] || '<em>No answer provided</em>';
-        const ansHtml = q.type === 'long_answer' ? sanitizeHtml(String(ansRaw)) : escapeHtml(String(ansRaw)).replace(/\n/g, '<br>');
+        const ansHtml = q.type === 'long_answer'
+          ? sanitizeHtml(String(ansRaw))
+          : sanitizeHtml(renderPlainAnswerHtml(String(ansRaw), q.id, sub.forensicsTimeline));
         return `
             <section class="answer-question">
               <div class="answer-question-heading">
@@ -316,6 +456,12 @@ export function SubmissionsList() {
         font-family: Consolas, monospace;
         font-size: 9pt;
       }
+      .answer-content mark[data-pasted="true"] {
+        background: #fef08a;
+        color: inherit;
+        border-radius: 1mm;
+        padding: 0 0.5mm;
+      }
       .answer-question {
         margin-bottom: 7mm;
         padding-bottom: 5mm;
@@ -459,8 +605,26 @@ export function SubmissionsList() {
     }
   };
 
+  const isFinalized = (submission: Submission) =>
+    submission.isFinal
+    || submissionStatusMap[submission.id] === 'submitted'
+    || submissionStatusMap[submission.id] === 'auto_submitted';
+  const finalizedCount = submissions.filter(isFinalized).length;
+  const needsMarkingCount = submissions.filter((submission) =>
+    isFinalized(submission) && submission.marksAwarded == null,
+  ).length;
+  const markedCount = submissions.filter((submission) => submission.marksAwarded != null).length;
+  const inProgressCount = submissions.length - finalizedCount;
+  const searchTerm = submissionSearch.trim().toLowerCase();
+  const visibleSubmissions = submissions.filter((submission) => {
+    if (submissionFilter === 'needs-marking' && (!isFinalized(submission) || submission.marksAwarded != null)) return false;
+    if (submissionFilter === 'marked' && submission.marksAwarded == null) return false;
+    if (submissionFilter === 'in-progress' && isFinalized(submission)) return false;
+    return !searchTerm || `${submission.studentName} ${submission.studentRegNumber}`.toLowerCase().includes(searchTerm);
+  });
+
   if (isLoading) return (
-    <div className="page-content submission-placeholder" style={{ minHeight: '24rem' }}>
+    <div className="page-content submission-placeholder submission-review__loading" style={{ minHeight: '24rem' }}>
       <div className="submission-list-item-title" style={{ width: '18rem', height: '1.25rem', background: 'var(--color-border)', marginBottom: '1.25rem' }} />
       <div className="submission-layout" style={{ minHeight: '16rem' }}>
         <div className="panel-card panel-card--accent" style={{ minHeight: '100%' }} />
@@ -468,13 +632,16 @@ export function SubmissionsList() {
       </div>
     </div>
   );
-  if (!exam) return <div className="submission-placeholder">Exam not found</div>;
+  if (!exam) return <div className="submission-placeholder panel-card panel-card--danger">Exam not found</div>;
 
   const getStatusBadge = (sub: Submission) => {
     const realtimeStatus = submissionStatusMap[sub.id];
     
     // If submission is finalized, show marking status
-    if (sub.isFinal) {
+    if (isFinalized(sub)) {
+      if (sub.forcedSubmit || realtimeStatus === 'auto_submitted') {
+        return <span className="status-pill status-pill--warning">Auto-submitted · Time</span>;
+      }
       if (sub.marksAwarded !== undefined && sub.marksAwarded !== null) {
         return <span className="status-pill status-pill--highlight">Marked</span>;
       }
@@ -493,14 +660,14 @@ export function SubmissionsList() {
   };
 
   return (
-    <div className="settings-page page-animate">
+    <div className="settings-page submission-review page-animate">
       <ExamWorkspaceNav
         examId={exam.id}
         title={exam.title}
         courseCode={exam.erpCourseCode || 'General'}
         status={exam.status}
         assessmentType={exam.assessmentType}
-        submittedCount={submissions.filter((s) => s.isFinal).length}
+        submittedCount={finalizedCount}
         actions={
           <div className="dash-assessment-pill" style={{ fontSize: '0.78rem', padding: '0.4rem 0.85rem' }}>
             Total Marks: <strong style={{ marginLeft: '4px', color: 'var(--color-navy)' }}>{totalPossibleMarks}</strong>
@@ -508,53 +675,110 @@ export function SubmissionsList() {
         }
       />
 
+      <div className="submission-review__summary" aria-label="Submission summary">
+        <div className="submission-review__summary-card">
+          <IconFileText size={17} />
+          <span><strong>{finalizedCount}</strong><small>Submitted</small></span>
+        </div>
+        <div className="submission-review__summary-card">
+          <IconClipboard size={17} />
+          <span><strong>{needsMarkingCount}</strong><small>Needs marking</small></span>
+        </div>
+        <div className="submission-review__summary-card">
+          <IconCheck size={17} />
+          <span><strong>{markedCount}</strong><small>Marked</small></span>
+        </div>
+        <div className="submission-review__summary-card">
+          <IconActivity size={17} />
+          <span><strong>{inProgressCount}</strong><small>In progress</small></span>
+        </div>
+      </div>
+
       {error && (
-        <div className="panel-card panel-card--danger">
+        <div className="panel-card panel-card--danger" role="alert">
           {error}
         </div>
       )}
 
-      <section className="panel-card panel-card--accent" style={{ marginBottom: '1.25rem' }}>
+      <section className="panel-card panel-card--accent submission-review__requests">
         <div className="panel-header">
           <div>
             <p className="panel-card__subtitle">Candidate access requests</p>
-            <p style={{ margin: '0.35rem 0 0', color: 'var(--color-text-muted)', fontSize: '0.85rem' }}>
+            <p className="submission-review__section-note">
               Verify each candidate’s identification in person before approving.
             </p>
           </div>
-          <span className="status-pill status-pill--idle">{joinRequests.length} pending</span>
-        </div>
-        {joinRequestError && (
-          <>
-            <div className="panel-card panel-card--danger" role="alert">{joinRequestError}</div>
+          <div className="panel-actions">
             <button
               type="button"
-              className="button button--outline"
+              className="button button--outline button--sm"
               onClick={() => {
                 setJoinRequestsRouteMissing(false);
-                void fetchJoinRequests();
+                void fetchJoinRequests(true);
               }}
+              disabled={joinRequestsLoading}
+              aria-label="Refresh candidate access requests"
             >
-              Retry loading requests
+              <IconRefresh size={15} />
+              Refresh
             </button>
-          </>
-        )}
-        {joinRequests.length === 0 ? (
-          <p className="submission-placeholder">No candidate access requests.</p>
+            <Link to="/dashboard/operations" className="button button--outline button--sm">
+              All exam requests
+            </Link>
+            <span className="status-pill status-pill--idle">
+              {joinRequestError
+                ? 'Unavailable'
+                : joinRequestsLoading
+                  ? 'Loading…'
+                  : `${joinRequests.filter((request) => request.status === 'pending').length} pending`}
+            </span>
+          </div>
+        </div>
+        {joinRequestError ? (
+          <div className="submission-review__request-state submission-review__request-state--error" role="alert">
+            <IconAlert size={18} />
+            <div><strong>Could not load access requests</strong><span>{joinRequestError}</span></div>
+            <button
+              type="button"
+              className="button button--outline button--sm"
+              onClick={() => {
+                setJoinRequestsRouteMissing(false);
+                void fetchJoinRequests(true);
+              }}
+              disabled={joinRequestsLoading}
+            >
+              {joinRequestsLoading ? 'Retrying…' : 'Retry'}
+            </button>
+          </div>
+        ) : joinRequestsLoading ? (
+          <div className="submission-review__request-state">
+            <span className="submission-review__spinner" aria-hidden="true" />
+            <span>Loading candidate access requests…</span>
+          </div>
+        ) : joinRequests.length === 0 ? (
+          <div className="submission-review__request-state">
+            <IconCheck size={18} />
+            <div><strong>No pending access requests</strong><span>New requests from students will appear here.</span></div>
+          </div>
         ) : (
-          <div className="submission-list__items">
+          <div className="submission-review__request-list">
             {joinRequests.map((request) => (
-              <div key={request.id} className="submission-list-item">
-                <div className="panel-header">
-                  <div>
-                    <p className="submission-list-item-title">{request.studentName}</p>
-                    <p className="submission-list-item-meta">
-                      {request.studentRegNumber}
-                      {request.isRejoin ? ' · Rejoin request for an unfinished attempt' : ''}
-                      {` · ${formatDate(request.createdAt)}`}
-                    </p>
-                  </div>
-                  <div className="panel-actions">
+              <article key={request.id} className="submission-review__request">
+                <div className="submission-review__request-identity">
+                  <strong>{request.studentName}</strong>
+                  <span>{request.studentRegNumber}</span>
+                </div>
+                <div className="submission-review__request-context">
+                  {request.isRejoin
+                    ? <span className="status-pill status-pill--info">Rejoin · unfinished attempt</span>
+                    : <span className="status-pill status-pill--muted">New access</span>}
+                  <time dateTime={request.createdAt}>Requested {formatSubmissionTime(request.createdAt)}</time>
+                </div>
+                <div className="submission-review__request-actions">
+                  {request.status === 'approving' ? (
+                    <span className="status-pill status-pill--working">Approval in progress</span>
+                  ) : (
+                    <>
                     <button
                       type="button"
                       className="button button--primary button--sm"
@@ -569,101 +793,176 @@ export function SubmissionsList() {
                       disabled={processingJoinRequestId !== null || request.status !== 'pending'}
                       onClick={() => handleJoinRequestDecision(request, 'reject')}
                     >
+                      <IconX size={14} />
                       Reject
                     </button>
-                  </div>
+                    </>
+                  )}
                 </div>
-              </div>
+              </article>
             ))}
           </div>
         )}
       </section>
 
-      <div className="submission-layout">
-        <section className="panel-card panel-card--accent panel-card--full-height panel-card--overflow">
-          <div className="panel-header">
+      <div className="submission-layout submission-review__workspace">
+        <section className="panel-card panel-card--accent panel-card--full-height panel-card--overflow submission-review__candidate-panel">
+          <div className="panel-header submission-review__section-header">
             <div>
-              <p className="panel-card__subtitle">Student Submissions</p>
+              <p className="panel-card__subtitle">Student submissions</p>
+              <p className="submission-review__section-note">
+                {submissions.length} candidate{submissions.length === 1 ? '' : 's'} in this exam
+              </p>
+            </div>
+            <span className="status-pill status-pill--muted">{visibleSubmissions.length} shown</span>
+          </div>
+
+          <div className="submission-review__list-tools">
+            <label className="submission-review__search">
+              <span className="visually-hidden">Search candidates</span>
+              <input
+                type="search"
+                value={submissionSearch}
+                onChange={(event) => setSubmissionSearch(event.target.value)}
+                placeholder="Search name or registration"
+              />
+            </label>
+            <div className="submission-review__filters" role="group" aria-label="Filter submissions">
+              {([
+                ['all', 'All'],
+                ['needs-marking', 'Needs marking'],
+                ['marked', 'Marked'],
+                ['in-progress', 'In progress'],
+              ] as const).map(([filter, label]) => (
+                <button
+                  type="button"
+                  key={filter}
+                  className={submissionFilter === filter ? 'is-active' : ''}
+                  aria-pressed={submissionFilter === filter}
+                  onClick={() => setSubmissionFilter(filter)}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
           </div>
 
-          <div className="submission-list">
-            <div className="submission-list__items">
-              {submissions.length === 0 ? (
-                <div className="submission-placeholder">
-                  No submissions yet.
-                </div>
-              ) : (
-                submissions.map((sub) => (
-                  <div
-                    key={sub.id}
+          <div className="submission-review__candidate-list">
+            {visibleSubmissions.length === 0 ? (
+              <div className="submission-review__list-empty">
+                <IconFileText size={22} />
+                <strong>
+                  {submissions.length === 0
+                    ? 'No submissions yet'
+                    : searchTerm
+                      ? 'No matching candidates'
+                      : 'No candidates in this filter'}
+                </strong>
+                <span>
+                  {submissions.length === 0
+                    ? 'Student attempts will appear here when they join the exam.'
+                    : 'Try another filter or search term.'}
+                </span>
+              </div>
+            ) : visibleSubmissions.map((sub) => {
+              const hasForensicFlag = sub.forensicsTimeline?.some(
+                (event) => event.type === 'abnormal_paste' || event.severity === 'critical',
+              );
+              const submittedAt = sub.submittedAt
+                ? formatSubmissionTime(sub.submittedAt)
+                : isFinalized(sub)
+                  ? sub.forcedSubmit
+                    ? 'Auto-submitted · time unavailable'
+                    : 'Submitted · time unavailable'
+                  : 'In progress';
+              const hasAttachments = Boolean(sub.submissionFiles?.length || sub.submissionFileId);
+
+              return (
+                <article
+                  key={sub.id}
+                  className={`submission-review__candidate ${selectedSubmission?.id === sub.id ? 'is-selected' : ''}`}
+                >
+                  <button
+                    type="button"
+                    className="submission-review__candidate-select"
                     onClick={() => {
                       setSelectedSubmission(sub);
                       setMarks(sub.marksAwarded || 0);
                       setTeacherNote(sub.teacherNote || '');
                     }}
-                    className={`submission-list-item ${selectedSubmission?.id === sub.id ? 'submission-list-item--active' : ''}`}
+                    aria-pressed={selectedSubmission?.id === sub.id}
                   >
-                    <div className="panel-header">
-                      <p className="submission-list-item-title">{sub.studentName} ({sub.studentRegNumber})</p>
-                      <div className="panel-actions">
-                        {getStatusBadge(sub)}
-                        {sub.forensicsTimeline && sub.forensicsTimeline.some((e: any) => e.type === 'abnormal_paste' || e.severity === 'critical') && (
-                          <span className="status-pill status-pill--left" style={{ background: '#fef2f2', color: '#b91c1c', borderColor: '#fca5a5' }} title="Rapid paste spike recorded">
-                            ⚠️ Spikes
-                          </span>
-                        )}
-                        {(sub.submissionFiles?.length || sub.submissionFileId) && (
-                          <button
-                            type="button"
-                            onClick={(e) => { e.stopPropagation(); handleDownloadPackage(sub); }}
-                            disabled={packagingSubmissionId !== null}
-                            title="Download answer booklet and uploaded file together"
-                            className="button button--outline button--sm"
-                            style={{ marginRight: '0.5rem' }}
-                          >
-                            <svg style={{ width: '1rem', height: '1rem' }} fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
-                            {packagingSubmissionId === sub.id ? 'Preparing ZIP…' : 'Download ZIP'}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={(e) => { e.stopPropagation(); handleDownloadPdf(sub); }}
-                          title="Download PDF"
-                          className="button button--outline button--sm"
-                        >
-                          <svg style={{ width: '1rem', height: '1rem' }} fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 3v12m0 0l4-4m-4 4l-4-4M21 21H3" /></svg>
-                          Download
-                        </button>
-                      </div>
-                    </div>
-                    <p className="submission-list-item-meta">
-                      {sub.submittedAt ? formatDate(sub.submittedAt) : 'In Progress'}
-                      {sub.marksAwarded != null && ` · ${sub.marksAwarded} / ${totalPossibleMarks}`}
-                    </p>
+                    <span className="submission-review__candidate-name">{sub.studentName}</span>
+                    <span className="submission-review__candidate-reg">{sub.studentRegNumber}</span>
+                  </button>
+                  <div className="submission-review__candidate-meta">
+                    {getStatusBadge(sub)}
+                    {hasForensicFlag && (
+                      <span className="status-pill status-pill--warning" title="Review recorded rapid paste activity">Activity flag</span>
+                    )}
+                    <time dateTime={sub.submittedAt || undefined}>{submittedAt}</time>
+                    {sub.marksAwarded != null && (
+                      <span className="submission-review__candidate-marks">{sub.marksAwarded} / {totalPossibleMarks}</span>
+                    )}
                   </div>
-                ))
-              )}
-            </div>
+                  <div className="submission-review__candidate-actions">
+                    {hasAttachments && (
+                      <button
+                        type="button"
+                        className="button button--outline button--sm"
+                        onClick={() => void handleDownloadPackage(sub)}
+                        disabled={packagingSubmissionId !== null}
+                        aria-label={`Download answer and attachments for ${sub.studentName}`}
+                        title={packagingSubmissionId === sub.id ? 'Preparing ZIP…' : 'Download answer and attachments'}
+                      >
+                        <IconDownload size={15} />
+                        <span>{packagingSubmissionId === sub.id ? 'Preparing…' : 'ZIP'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="button button--outline button--sm"
+                      onClick={() => void handleDownloadPdf(sub)}
+                      aria-label={`Download answer PDF for ${sub.studentName}`}
+                      title="Download answer PDF"
+                    >
+                      <IconDownload size={15} />
+                      <span>PDF</span>
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         </section>
 
-        <section className="panel-card panel-card--accent panel-card--full-height panel-card--overflow">
+        <section className="panel-card panel-card--accent panel-card--full-height panel-card--overflow submission-review__detail-panel">
           {!selectedSubmission ? (
-            <div className="submission-placeholder">
-              <div className="submission-placeholder-icon">
-                <svg style={{ width: '1.25rem', height: '1.25rem' }} fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" /></svg>
-              </div>
-              <p className="panel-subtitle">Select a student from the list to view their submission and assign marks.</p>
+            <div className="submission-review__detail-empty">
+              <span className="submission-review__detail-empty-icon"><IconFileText size={22} /></span>
+              <strong>Select a candidate</strong>
+              <span>Choose a student from the list to review answers, activity, and marks.</span>
             </div>
           ) : (
-            <div className="panel-card--body-scroll">
-              <div className="panel-header">
+            <div className="panel-card--body-scroll submission-review__detail">
+              <div className="panel-header submission-review__detail-header">
                 <div>
                   <h3 className="panel-title">{selectedSubmission.studentName}</h3>
                   <p className="panel-subtitle">{selectedSubmission.studentRegNumber}</p>
+                  <div className="submission-review__detail-status">
+                    {getStatusBadge(selectedSubmission)}
+                    <span>
+                      {selectedSubmission.submittedAt
+                        ? `Submitted ${formatSubmissionTime(selectedSubmission.submittedAt)}`
+                        : selectedSubmission.isFinal
+                          ? selectedSubmission.forcedSubmit
+                            ? 'Auto-submitted · time unavailable'
+                            : 'Submitted · time unavailable'
+                          : 'Attempt not finalized'}
+                    </span>
+                  </div>
                 </div>
-                <div className="panel-actions">
+                <div className="panel-actions submission-review__detail-actions">
                   {(selectedSubmission.submissionFiles?.length || selectedSubmission.submissionFileId) && (
                     <button
                       type="button"
@@ -683,14 +982,25 @@ export function SubmissionsList() {
                     <svg style={{ width: '1rem', height: '1rem' }} fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
                     Download PDF
                   </button>
-                  <div>
-                    <p className="status-label">Submitted</p>
-                    <p className="panel-subtitle">{selectedSubmission.submittedAt ? new Date(selectedSubmission.submittedAt).toLocaleString() : 'Not Finalized'}</p>
-                  </div>
+                  {selectedSubmission.isFinal
+                    && selectedSubmission.forcedSubmit
+                    && selectedSubmission.marksAwarded == null && (
+                    <button
+                      type="button"
+                      onClick={() => void handleReopenForcedSubmission(selectedSubmission)}
+                      disabled={reopeningSubmissionId !== null || !canResumeAttempts}
+                      title={canResumeAttempts
+                        ? 'Reopen this timer-forced attempt without deleting saved answers or files'
+                        : 'The exam must still be within its active submission window to reopen an attempt'}
+                      className="button button--outline button--sm"
+                    >
+                      {reopeningSubmissionId === selectedSubmission.id ? 'Reopening…' : 'Reopen attempt'}
+                    </button>
+                  )}
                 </div>
               </div>
               {(selectedSubmission.submissionFiles?.length || selectedSubmission.submissionFileName) && (
-                <p className="panel-subtitle" style={{ margin: '0.5rem 0 1rem' }}>
+                <p className="submission-review__attachments">
                   <strong>Attached files:</strong>{' '}
                   {selectedSubmission.submissionFiles?.length
                     ? selectedSubmission.submissionFiles.map((file) => file.fileName).join(', ')
@@ -699,9 +1009,11 @@ export function SubmissionsList() {
               )}
 
               {/* View Selector Tabs: Answers vs Keystroke Forensics */}
-              <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.25rem', borderBottom: '1px solid var(--color-border)', paddingBottom: '0.75rem' }}>
+              <div className="submission-review__tabs" role="tablist" aria-label="Submission review sections">
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={viewTab === 'answers'}
                   onClick={() => setViewTab('answers')}
                   className={`dash-tab-btn ${viewTab === 'answers' ? 'active' : ''}`}
                   style={{
@@ -721,6 +1033,8 @@ export function SubmissionsList() {
                 </button>
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={viewTab === 'forensics'}
                   onClick={() => setViewTab('forensics')}
                   className={`dash-tab-btn ${viewTab === 'forensics' ? 'active' : ''}`}
                   style={{
@@ -748,20 +1062,16 @@ export function SubmissionsList() {
                   events={selectedSubmission.forensicsTimeline}
                   studentName={selectedSubmission.studentName}
                   studentRegNumber={selectedSubmission.studentRegNumber}
-                  submissionFileName={selectedSubmission.submissionFileName}
-                  submissionFileSize={selectedSubmission.submissionFileSize}
                   answers={selectedSubmission.answers}
-                  createdAt={selectedSubmission.createdAt ? String(selectedSubmission.createdAt) : null}
-                  submittedAt={selectedSubmission.submittedAt ? String(selectedSubmission.submittedAt) : null}
                 />
               ) : (
                 <>
                   {selectedSubmission.answers?.freeform ? (
-                    <div className="panel-card panel-card--accent essay-content" style={{ color: 'var(--color-text)', lineHeight: 1.7, fontSize: '0.95rem' }} dangerouslySetInnerHTML={{ __html: sanitizeHtml(selectedSubmission.answers.freeform) }} />
-                  ) : (
+                    <div className="panel-card panel-card--accent essay-content submission-review__freeform" dangerouslySetInnerHTML={{ __html: sanitizeHtml(selectedSubmission.answers.freeform) }} />
+                  ) : questions.length > 0 ? (
                     questions.map((q, idx) => (
                       <div key={q.id} className="panel-card panel-card--accent">
-                        <div className="panel-header" style={{ alignItems: 'flex-start' }}>
+                        <div className="panel-header submission-review__question-header">
                           <div>
                             <p className="submission-list-item-title">Q{idx + 1}. {q.prompt}</p>
                           </div>
@@ -769,18 +1079,32 @@ export function SubmissionsList() {
                             {q.marks} Mark{q.marks !== 1 ? 's' : ''}
                           </span>
                         </div>
-                        <div style={{ marginTop: '1rem', padding: '1rem', background: 'var(--color-bg)', borderRadius: '1rem', border: '1px solid var(--color-border)' }}>
-                          <p className="status-label" style={{ marginBottom: '0.75rem' }}>Student's Answer</p>
+                        <div className="submission-review__answer-box">
+                          <p className="status-label">Student's Answer</p>
                           {selectedSubmission.answers?.[q.id] ? (
                             q.type === 'long_answer'
-                              ? <div className="essay-content" style={{ color: 'var(--color-text)', fontSize: '0.95rem', lineHeight: '1.7' }} dangerouslySetInnerHTML={{ __html: sanitizeHtml(selectedSubmission.answers[q.id]) }} />
-                              : <p style={{ color: 'var(--color-text)', fontSize: '0.95rem', lineHeight: '1.7' }}>{selectedSubmission.answers[q.id]}</p>
+                              ? <div className="essay-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(selectedSubmission.answers[q.id]) }} />
+                              : <p className="submission-review__answer-text">
+                                {getPastedTextSegments(
+                                  selectedSubmission.answers[q.id],
+                                  q.id,
+                                  selectedSubmission.forensicsTimeline,
+                                ).map((segment, segmentIndex) => segment.pasted
+                                  ? <mark key={segmentIndex} data-pasted="true">{segment.text}</mark>
+                                  : <span key={segmentIndex}>{segment.text}</span>)}
+                              </p>
                           ) : (
                             <p className="panel-subtitle">No answer provided.</p>
                           )}
                         </div>
                       </div>
                     ))
+                  ) : (
+                    <div className="submission-review__list-empty">
+                      <IconFileText size={22} />
+                      <strong>No answer content</strong>
+                      <span>There are no questions or written answers to display for this attempt.</span>
+                    </div>
                   )}
 
                   <div className="panel-card panel-card--accent">
@@ -840,6 +1164,7 @@ export function SubmissionsList() {
         .essay-content strong, .essay-content b { font-weight: 700; color: var(--color-navy); }
         .essay-content em, .essay-content i { font-style: italic; }
         .essay-content u { text-decoration: underline; }
+        .essay-content mark[data-pasted="true"] { background: #fef08a; color: inherit; border-radius: 0.2rem; padding: 0 0.1rem; }
         .essay-content ul, .essay-content ol { margin: 0.5em 0; padding-left: 2rem; }
         .essay-content li { margin: 0.25em 0; }
         .essay-content blockquote { margin: 0.5em 0; padding-left: 1rem; border-left: 3px solid var(--color-primary); color: var(--color-text-muted); }

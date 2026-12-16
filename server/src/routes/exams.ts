@@ -26,6 +26,7 @@ import { getRoomEvents, countRoomEvents } from '../services/roomEventService';
 import { getExamStats } from '../services/examStatsService';
 import {
   approveExamJoinRequest,
+  listJoinRequestsForUser,
   listExamJoinRequests,
   rejectExamJoinRequest,
 } from '../services/examJoinService';
@@ -64,6 +65,23 @@ const upload = multer({
 });
 
 // ─── Routes ──────────────────────────────────────────────────────────────────
+
+router.get(
+  '/join-requests',
+  requireAuth,
+  requireRole('teacher', 'admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const requests = await listJoinRequestsForUser(
+        req.user!.sub,
+        req.user!.role === 'admin',
+      );
+      res.json({ requests });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
 
 router.get(
   '/:id/join-requests',

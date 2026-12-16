@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { api } from '../../api';
 import { useAuthStore } from '../../store/authStore';
 import type { ExamWithGateUrl } from '../../types';
-import { formatDate, formatDuration } from '../../utils/formatters';
+import { formatDateTimeCompact, formatDuration } from '../../utils/formatters';
 import {
   IconActivity,
   IconAlert,
@@ -153,6 +153,23 @@ export function DashboardHome() {
           <span>New Assessment</span>
         </Link>
       </header>
+
+      <section className="dash-operations-shortcuts" aria-label="Exam operations">
+        <div className="dash-operations-shortcuts-heading">
+          <strong>Exam operations</strong>
+          <span>Quick access across your exams</span>
+        </div>
+        <nav className="dash-operations-shortcuts-links" aria-label="Exam operations shortcuts">
+          <Link to="/dashboard/operations?view=approvals">
+            <IconCheck size={15} />
+            <span>Join approvals</span>
+          </Link>
+          <Link to="/dashboard/operations?view=submissions">
+            <IconClipboard size={15} />
+            <span>Submission downloads</span>
+          </Link>
+        </nav>
+      </section>
 
       {/* Balanced 4-Metric Grid */}
       <section className="dash-stats-grid">
@@ -374,7 +391,11 @@ export function DashboardHome() {
                   <div className="dash-meta-grid">
                     <div className="dash-meta-item">
                       <span className="dash-meta-key">Starts</span>
-                      <span className="dash-meta-val">{formatDate(exam.startTime)}</span>
+                      <span className="dash-meta-val">{formatDateTimeCompact(exam.startTime)}</span>
+                    </div>
+                    <div className="dash-meta-item">
+                      <span className="dash-meta-key">Ends</span>
+                      <span className="dash-meta-val">{formatDateTimeCompact(exam.endTime)}</span>
                     </div>
                     <div className="dash-meta-item">
                       <span className="dash-meta-key">Duration</span>

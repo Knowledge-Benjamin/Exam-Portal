@@ -29,6 +29,7 @@ const httpServer = http.createServer(app);
 
 const io = new SocketIOServer(httpServer, {
   path: '/api/socket.io',
+  maxHttpBufferSize: 2 * 1024 * 1024,
   cors: {
     origin: env.CORS_ORIGIN,
     credentials: true,
