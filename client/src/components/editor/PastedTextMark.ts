@@ -1,5 +1,14 @@
 import { Mark, mergeAttributes } from '@tiptap/core';
+import { Fragment, Slice, type MarkType, type Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { Plugin } from '@tiptap/pm/state';
+
+function markPastedContent(node: ProseMirrorNode, markType: MarkType): ProseMirrorNode {
+  if (node.isInline) return node.mark(markType.create().addToSet(node.marks));
+  if (node.isLeaf) return node;
+  return node.copy(Fragment.fromArray(
+    node.content.content.map((child) => markPastedContent(child, markType)),
+  ));
+}
 
 export const PastedTextMark = Mark.create({
   name: 'pastedText',
@@ -18,15 +27,15 @@ export const PastedTextMark = Mark.create({
     return [
       new Plugin({
         props: {
-          handlePaste(view, event, slice) {
-            if (!event.clipboardData?.getData('text/plain')) return false;
-
-            const from = view.state.selection.from;
-            const transaction = view.state.tr.replaceSelection(slice);
-            const to = transaction.selection.from;
-            if (to > from) transaction.addMark(from, to, markType.create());
-            view.dispatch(transaction);
-            return true;
+          transformPasted(slice) {
+            if (slice.content.size === 0) return slice;
+            return new Slice(
+              Fragment.fromArray(
+                slice.content.content.map((node) => markPastedContent(node, markType)),
+              ),
+              slice.openStart,
+              slice.openEnd,
+            );
           },
         },
       }),

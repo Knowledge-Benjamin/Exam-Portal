@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
+import { getClipboardText } from '../utils/clipboard';
 
 interface AntiCheatOptions {
   onViolation?: (type: string) => void;
@@ -41,7 +42,7 @@ function getClipboardActivity(
   let answerStart: number | undefined;
 
   if (type === 'paste') {
-    text = event.clipboardData?.getData('text/plain') ?? '';
+    text = getClipboardText(event.clipboardData);
     if (input && input.selectionStart !== null) {
       answerStart = input.selectionStart;
     } else if (answerElement && selection?.anchorNode) {
