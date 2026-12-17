@@ -1,6 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import axios from 'axios';
+import { io } from 'socket.io-client';
 
 const PIN_LENGTH = 6;
 
@@ -15,6 +16,13 @@ type PendingJoinRequest = {
 type RestoredJoinRequest = {
   request: PendingJoinRequest;
   wasApproved: boolean;
+};
+
+type ApprovedLobby = {
+  examId: string;
+  examStartsAt: string;
+  studentName: string;
+  studentRegNumber: string;
 };
 
 function formatOpeningCountdown(totalSeconds: number): string {
@@ -34,6 +42,8 @@ export function ExamJoin() {
   const [error, setError] = useState('');
   const [examTitle, setExamTitle] = useState('');
   const [examAccessOpensAt, setExamAccessOpensAt] = useState<string | null>(null);
+  const [examStartsAt, setExamStartsAt] = useState<string | null>(null);
+  const [examInfoLoaded, setExamInfoLoaded] = useState(false);
   const [serverTimeOffsetMs, setServerTimeOffsetMs] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const [examInfoError, setExamInfoError] = useState('');
@@ -43,12 +53,18 @@ export function ExamJoin() {
   const [studentRegNumber, setStudentRegNumber] = useState('');
   const [pendingJoin, setPendingJoin] = useState<PendingJoinRequest | null>(null);
   const [restoredJoinRequest, setRestoredJoinRequest] = useState<RestoredJoinRequest | null>(null);
+  const [joinRequestSocketConnected, setJoinRequestSocketConnected] = useState(false);
+  const [approvedLobby, setApprovedLobby] = useState<ApprovedLobby | null>(null);
+  const [isLaunchingApprovedExam, setIsLaunchingApprovedExam] = useState(false);
   const [verified, setVerified] = useState<{
     studentName: string;
     studentRegNumber: string;
   } | null>(null);
 
   const inputRefs = useRef<(HTMLInputElement | null)[]>(Array(PIN_LENGTH).fill(null));
+  const checkPendingJoinRequestRef = useRef<() => void>(() => {});
+  const terminalJoinRequestHandledRef = useRef(false);
+  const lobbyLaunchInProgressRef = useRef(false);
 
   useEffect(() => {
     if (!token) return;
@@ -56,6 +72,8 @@ export function ExamJoin() {
       .then(({ data }) => {
         setExamTitle(data.examTitle);
         setExamAccessOpensAt(typeof data.accessOpensAt === 'string' ? data.accessOpensAt : null);
+        setExamStartsAt(typeof data.examStartsAt === 'string' ? data.examStartsAt : null);
+        setExamInfoLoaded(true);
         const serverTime = typeof data.serverTime === 'string' ? Date.parse(data.serverTime) : NaN;
         if (Number.isFinite(serverTime)) {
           setServerTimeOffsetMs(serverTime - Date.now());
@@ -63,6 +81,7 @@ export function ExamJoin() {
         }
       })
       .catch((err: unknown) => {
+        setExamInfoLoaded(true);
         const message = axios.isAxiosError(err)
           ? err.response?.data?.error || 'Unable to load exam information.'
           : 'Unable to load exam information.';
@@ -71,21 +90,23 @@ export function ExamJoin() {
   }, [token]);
 
   useEffect(() => {
-    if (!examAccessOpensAt) return;
-    const opensAt = Date.parse(examAccessOpensAt);
-    if (!Number.isFinite(opensAt)) return;
+    const countdownTargets = [examAccessOpensAt, examStartsAt, approvedLobby?.examStartsAt]
+      .map((value) => value ? Date.parse(value) : NaN)
+      .filter(Number.isFinite);
+    if (countdownTargets.length === 0) return;
+    const nextTarget = Math.max(...countdownTargets);
 
     const serverNow = Date.now() + serverTimeOffsetMs;
     setNow(serverNow);
-    if (serverNow >= opensAt) return;
+    if (serverNow >= nextTarget) return;
 
     const interval = window.setInterval(() => {
       const currentTime = Date.now() + serverTimeOffsetMs;
       setNow(currentTime);
-      if (currentTime >= opensAt) window.clearInterval(interval);
+      if (currentTime >= nextTarget) window.clearInterval(interval);
     }, 1000);
     return () => window.clearInterval(interval);
-  }, [examAccessOpensAt, serverTimeOffsetMs]);
+  }, [approvedLobby?.examStartsAt, examAccessOpensAt, examStartsAt, serverTimeOffsetMs]);
 
   useEffect(() => {
     if (!token) return;
@@ -135,6 +156,74 @@ export function ExamJoin() {
 
   useEffect(() => {
     if (!pendingJoin || !token) return;
+    terminalJoinRequestHandledRef.current = false;
+
+    const handleRequestStatus = (result: {
+      requestId?: string;
+      status?: string;
+      examId?: string;
+      examStartsAt?: string;
+      studentName?: string;
+      studentRegNumber?: string;
+    }) => {
+      if (result.requestId && result.requestId !== pendingJoin.requestId) return;
+      if (
+        terminalJoinRequestHandledRef.current
+        && ['approved', 'rejected', 'completed'].includes(result.status ?? '')
+      ) return;
+      if (result.status === 'approved' && result.examId && result.examStartsAt) {
+        const scheduledStart = result.examStartsAt || examStartsAt;
+        if (!scheduledStart || !Number.isFinite(Date.parse(scheduledStart))) {
+          setRequestCheckError('Approval was received, but the exam start time is unavailable. Please contact the supervisor.');
+          return;
+        }
+        terminalJoinRequestHandledRef.current = true;
+        try {
+          localStorage.setItem(
+            `exam_join_credential_${token}`,
+            JSON.stringify(pendingJoin),
+          );
+          localStorage.removeItem(`exam_join_request_${token}`);
+          sessionStorage.removeItem(`exam_join_request_${token}`);
+        } catch {
+          setRequestCheckError('Access was approved, but could not be saved for a future rejoin. Keep this page open until your exam is loaded.');
+        }
+        const lobby = {
+          examId: result.examId,
+          examStartsAt: scheduledStart,
+          studentName: result.studentName || pendingJoin.studentName || '',
+          studentRegNumber: result.studentRegNumber || pendingJoin.studentRegNumber || '',
+        };
+        setExamStartsAt(scheduledStart);
+        setApprovedLobby(lobby);
+        setError('');
+        setRequestCheckError('');
+      } else if (result.status === 'rejected') {
+        terminalJoinRequestHandledRef.current = true;
+        try {
+          localStorage.removeItem(`exam_join_credential_${token}`);
+          localStorage.removeItem(`exam_join_request_${token}`);
+          sessionStorage.removeItem(`exam_join_request_${token}`);
+        } catch {
+          setRequestCheckError('Could not clear the rejected request from browser storage.');
+        }
+        setPendingJoin(null);
+        setError('Your request was not approved. Please speak with the exam supervisor.');
+      } else if (result.status === 'completed') {
+        terminalJoinRequestHandledRef.current = true;
+        try {
+          localStorage.removeItem(`exam_join_credential_${token}`);
+          localStorage.removeItem(`exam_join_request_${token}`);
+          sessionStorage.removeItem(`exam_join_request_${token}`);
+        } catch {
+          setRequestCheckError('Could not clear the completed request from browser storage.');
+        }
+        setPendingJoin(null);
+        setError('This attempt has already been submitted and cannot be reopened.');
+      } else {
+        setRequestCheckError('');
+      }
+    };
 
     const checkRequest = async () => {
       try {
@@ -149,55 +238,7 @@ export function ExamJoin() {
             withCredentials: true,
           },
         );
-
-        if (res.data.status === 'approved' && res.data.examToken) {
-          try {
-            sessionStorage.setItem(`exam_token_${res.data.examId}`, res.data.examToken);
-            sessionStorage.setItem('current_exam_token', res.data.examToken);
-          } catch {
-            setRequestCheckError('Could not save this session locally. Keep this page open until your exam is loaded.');
-          }
-          try {
-            localStorage.setItem(
-              `exam_join_credential_${token}`,
-              JSON.stringify(pendingJoin),
-            );
-            localStorage.removeItem(`exam_join_request_${token}`);
-            sessionStorage.removeItem(`exam_join_request_${token}`);
-          } catch {
-            setRequestCheckError('Access was approved, but could not be saved for a future rejoin. Keep this page open until your exam is loaded.');
-          }
-          setVerified({
-            studentName: res.data.studentName,
-            studentRegNumber: res.data.studentRegNumber,
-          });
-          setPendingJoin(null);
-          setTimeout(() => {
-            navigate(`/exam/${res.data.examId}`, { state: { examToken: res.data.examToken } });
-          }, 1200);
-        } else if (res.data.status === 'rejected') {
-          try {
-            localStorage.removeItem(`exam_join_credential_${token}`);
-            localStorage.removeItem(`exam_join_request_${token}`);
-            sessionStorage.removeItem(`exam_join_request_${token}`);
-          } catch {
-            setRequestCheckError('Could not clear the rejected request from browser storage.');
-          }
-          setPendingJoin(null);
-          setError('Your request was not approved. Please speak with the exam supervisor.');
-        } else if (res.data.status === 'completed') {
-          try {
-            localStorage.removeItem(`exam_join_credential_${token}`);
-            localStorage.removeItem(`exam_join_request_${token}`);
-            sessionStorage.removeItem(`exam_join_request_${token}`);
-          } catch {
-            setRequestCheckError('Could not clear the completed request from browser storage.');
-          }
-          setPendingJoin(null);
-          setError('This attempt has already been submitted and cannot be reopened.');
-        } else {
-          setRequestCheckError('');
-        }
+        handleRequestStatus({ requestId: pendingJoin.requestId, ...res.data });
       } catch (err: unknown) {
         if (
           axios.isAxiosError(err)
@@ -220,10 +261,44 @@ export function ExamJoin() {
       }
     };
 
-    checkRequest();
-    const interval = window.setInterval(checkRequest, 30000);
-    return () => window.clearInterval(interval);
-  }, [navigate, pendingJoin, token]);
+    checkPendingJoinRequestRef.current = () => {
+      void checkRequest();
+    };
+    const socketUrl = import.meta.env.VITE_API_URL
+      ? import.meta.env.VITE_API_URL.replace(/\/api$/, '')
+      : window.location.origin;
+    const socket = io(socketUrl, {
+      path: '/api/socket.io',
+      withCredentials: true,
+      transports: ['websocket', 'polling'],
+      autoConnect: false,
+      auth: {
+        watchJoinRequest: {
+          requestId: pendingJoin.requestId,
+          requestToken: pendingJoin.requestToken,
+          studentName: pendingJoin.studentName,
+          studentRegNumber: pendingJoin.studentRegNumber,
+        },
+      },
+    });
+
+    socket.on('connect', () => {
+      setJoinRequestSocketConnected(true);
+      void checkRequest();
+    });
+    socket.on('disconnect', () => setJoinRequestSocketConnected(false));
+    socket.on('connect_error', () => setJoinRequestSocketConnected(false));
+    socket.on('join-request:status', (result) => {
+      void handleRequestStatus(result);
+    });
+    socket.connect();
+
+    return () => {
+      socket.disconnect();
+      checkPendingJoinRequestRef.current = () => {};
+      setJoinRequestSocketConnected(false);
+    };
+  }, [examStartsAt, navigate, pendingJoin, token]);
 
   const pin = digits.join('');
   const isFull = pin.length === PIN_LENGTH && digits.every((d) => d !== '');
@@ -233,6 +308,75 @@ export function ExamJoin() {
     : 0;
   const showOpeningCountdown = Number.isFinite(accessOpensAtMs) && secondsUntilAccess > 0;
   const openingCountdown = formatOpeningCountdown(secondsUntilAccess);
+  const examStartsAtMs = examStartsAt ? Date.parse(examStartsAt) : NaN;
+  const secondsUntilExamStart = Number.isFinite(examStartsAtMs)
+    ? Math.max(0, Math.ceil((examStartsAtMs - now) / 1000))
+    : secondsUntilAccess;
+  const isTooEarlyToJoin = Number.isFinite(examStartsAtMs) && secondsUntilExamStart > 30 * 60;
+  const isJoinTimeUnavailable = !examInfoLoaded || isTooEarlyToJoin;
+  const lobbySecondsRemaining = approvedLobby
+    ? Math.max(0, Math.ceil((Date.parse(approvedLobby.examStartsAt) - now) / 1000))
+    : 0;
+
+  const enterApprovedExam = useCallback(async () => {
+    if (!approvedLobby || lobbySecondsRemaining > 0 || !pendingJoin || lobbyLaunchInProgressRef.current) return;
+    lobbyLaunchInProgressRef.current = true;
+    setIsLaunchingApprovedExam(true);
+    setRequestCheckError('');
+    try {
+      const response = await axios.get(
+        `/seb/join/${token}/requests/${pendingJoin.requestId}`,
+        {
+          headers: {
+            'x-join-request-token': pendingJoin.requestToken,
+            'x-join-student-name': pendingJoin.studentName,
+            'x-join-student-reg-number': pendingJoin.studentRegNumber,
+          },
+          withCredentials: true,
+        },
+      );
+      if (response.data.status === 'completed') {
+        throw new Error('This exam attempt has already been submitted and cannot be reopened.');
+      }
+      if (response.data.status !== 'approved' || !response.data.examToken || !response.data.examId) {
+        throw new Error('Approval is no longer active. Check with the supervisor before trying again.');
+      }
+
+      const credential = {
+        examId: response.data.examId,
+        examToken: response.data.examToken,
+        studentName: response.data.studentName || approvedLobby.studentName,
+        studentRegNumber: response.data.studentRegNumber || approvedLobby.studentRegNumber,
+      };
+      try {
+        localStorage.setItem(`exam_join_credential_${token}`, JSON.stringify(credential));
+        sessionStorage.setItem(`exam_token_${credential.examId}`, credential.examToken);
+        sessionStorage.setItem('current_exam_token', credential.examToken);
+        localStorage.removeItem(`exam_join_request_${token}`);
+        sessionStorage.removeItem(`exam_join_request_${token}`);
+      } catch {
+        setRequestCheckError('Your browser could not save the refreshed exam access. Keep this page open while the exam loads.');
+      }
+      setPendingJoin(null);
+      setApprovedLobby(null);
+      navigate(`/exam/${credential.examId}`, { state: { examToken: credential.examToken } });
+    } catch (err: unknown) {
+      setRequestCheckError(
+        axios.isAxiosError(err) && typeof err.response?.data?.error === 'string'
+          ? err.response.data.error
+          : err instanceof Error
+            ? err.message
+            : 'Unable to load the exam right now. Retry when your connection is restored.',
+      );
+      lobbyLaunchInProgressRef.current = false;
+    } finally {
+      setIsLaunchingApprovedExam(false);
+    }
+  }, [approvedLobby, lobbySecondsRemaining, navigate, pendingJoin, token]);
+
+  useEffect(() => {
+    if (approvedLobby && lobbySecondsRemaining === 0) void enterApprovedExam();
+  }, [approvedLobby, enterApprovedExam, lobbySecondsRemaining]);
 
   const focusAt = useCallback((index: number) => {
     const el = inputRefs.current[Math.max(0, Math.min(PIN_LENGTH - 1, index))];
@@ -275,7 +419,7 @@ export function ExamJoin() {
   };
 
   const handleJoinPin = async () => {
-    if (!isFull) return;
+    if (!isFull || showOpeningCountdown || isTooEarlyToJoin || !examInfoLoaded) return;
     setIsLoading(true);
     setError('');
     setVerified(null);
@@ -304,6 +448,7 @@ export function ExamJoin() {
   const handleJoinManual = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token || !studentName.trim() || !studentRegNumber.trim()) return;
+    if (isJoinTimeUnavailable && !restoredJoinRequest) return;
 
     setIsLoading(true);
     setError('');
@@ -385,14 +530,20 @@ export function ExamJoin() {
               ? 'Exam information is unavailable. Confirm this link with your supervisor.'
               : 'Loading exam information…'}
         </p>
-        {showOpeningCountdown && (
+        {(showOpeningCountdown || isTooEarlyToJoin) && !approvedLobby && (
           <div
             className="exam-join-countdown"
             role="timer"
-            aria-label={`Exam access opens in ${openingCountdown}`}
+            aria-label={isTooEarlyToJoin
+              ? `Exam starts in ${formatOpeningCountdown(secondsUntilExamStart)}`
+              : `Exam access opens in ${openingCountdown}`}
           >
-            <span className="exam-join-countdown-label">Exam access opens in</span>
-            <strong>{openingCountdown}</strong>
+            <span className="exam-join-countdown-label">
+              {isTooEarlyToJoin ? 'Your exam starts in' : 'Exam access opens in'}
+            </span>
+            <strong>
+              {isTooEarlyToJoin ? formatOpeningCountdown(secondsUntilExamStart) : openingCountdown}
+            </strong>
             <span className="exam-join-countdown-units" aria-hidden="true">
               <span>Days</span>
               <span>Hours</span>
@@ -401,9 +552,16 @@ export function ExamJoin() {
             </span>
           </div>
         )}
-        <p className="exam-join-sub">
-          Enter your 6-digit PIN from the student portal
-        </p>
+        {isTooEarlyToJoin && !pendingJoin && !approvedLobby && (
+          <p role="status" style={{ color: 'var(--color-text-muted)', fontSize: '0.85rem', textAlign: 'center' }}>
+            PIN entry and staff-approval requests open 30 minutes before the scheduled exam start.
+          </p>
+        )}
+        {!approvedLobby && !pendingJoin && !verified && (
+          <p className="exam-join-sub">
+            Enter your 6-digit PIN from the student portal
+          </p>
+        )}
 
         {error && (
           <div className="exam-auth-error" role="alert" style={{ marginBottom: '1.25rem' }}>
@@ -418,7 +576,45 @@ export function ExamJoin() {
           <p role="status" style={{ color: 'var(--color-text-muted)', fontSize: '0.8rem' }}>{requestCheckError}</p>
         )}
 
-        {verified ? (
+        {approvedLobby ? (
+          <div style={{ textAlign: 'center', padding: '1.5rem 0' }}>
+            <p style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--color-navy)' }}>
+              Approval granted
+            </p>
+            <p style={{ color: 'var(--color-text-muted)', fontSize: '0.875rem', lineHeight: 1.6 }}>
+              {approvedLobby.studentName}, your exam room will open at the scheduled start time.
+            </p>
+            <div
+              className="exam-join-countdown"
+              role="timer"
+              aria-label={`Exam starts in ${formatOpeningCountdown(lobbySecondsRemaining)}`}
+            >
+              <span className="exam-join-countdown-label">Exam starts in</span>
+              <strong>{formatOpeningCountdown(lobbySecondsRemaining)}</strong>
+              <span className="exam-join-countdown-units" aria-hidden="true">
+                <span>Days</span>
+                <span>Hours</span>
+                <span>Minutes</span>
+                <span>Seconds</span>
+              </span>
+            </div>
+            {requestCheckError && (
+              <p role="alert" style={{ color: 'var(--color-text-muted)', fontSize: '0.85rem' }}>
+                {requestCheckError}
+              </p>
+            )}
+            {lobbySecondsRemaining === 0 && (
+              <button
+                type="button"
+                className="exam-auth-submit"
+                onClick={() => void enterApprovedExam()}
+                disabled={isLaunchingApprovedExam}
+              >
+                {isLaunchingApprovedExam ? 'Loading exam…' : 'Retry loading exam'}
+              </button>
+            )}
+          </div>
+        ) : verified ? (
           <div style={{ textAlign: 'center', padding: '1.5rem 0' }}>
             <div style={{
               width: 56, height: 56, borderRadius: '50%', background: '#dcfce7',
@@ -443,6 +639,18 @@ export function ExamJoin() {
               Please show your identification to the exam supervisor. Access will begin after they approve your request.
               {pendingJoin.isRejoin && ' Your existing unfinished attempt will be resumed.'}
             </p>
+            <p role="status" style={{ color: 'var(--color-text-muted)', fontSize: '0.8rem' }}>
+              {joinRequestSocketConnected
+                ? 'Live approval updates connected.'
+                : 'Live updates disconnected. You can check manually while reconnecting.'}
+            </p>
+            <button
+              type="button"
+              className="button button--outline button--sm"
+              onClick={() => checkPendingJoinRequestRef.current()}
+            >
+              Check approval status
+            </button>
             {requestCheckError && (
               <p role="status" style={{ color: 'var(--color-text-muted)', fontSize: '0.8rem' }}>{requestCheckError}</p>
             )}
@@ -455,7 +663,12 @@ export function ExamJoin() {
                 className="button button--outline"
                 onClick={() => { setJoinMode('pin'); setError(''); }}
                 aria-pressed={joinMode === 'pin'}
-                style={{ flex: 1, borderColor: joinMode === 'pin' ? 'var(--color-primary)' : undefined }}
+                disabled={isJoinTimeUnavailable && !restoredJoinRequest}
+                style={{
+                  flex: 1,
+                  borderColor: joinMode === 'pin' ? 'var(--color-primary)' : undefined,
+                  opacity: isJoinTimeUnavailable ? 0.5 : 1,
+                }}
               >
                 Student PIN
               </button>
@@ -464,7 +677,12 @@ export function ExamJoin() {
                 className="button button--outline"
                 onClick={() => { setJoinMode('manual'); setError(''); }}
                 aria-pressed={joinMode === 'manual'}
-                style={{ flex: 1, borderColor: joinMode === 'manual' ? 'var(--color-primary)' : undefined }}
+                disabled={isJoinTimeUnavailable && !restoredJoinRequest}
+                style={{
+                  flex: 1,
+                  borderColor: joinMode === 'manual' ? 'var(--color-primary)' : undefined,
+                  opacity: isJoinTimeUnavailable ? 0.5 : 1,
+                }}
               >
                 Staff approval
               </button>
@@ -472,6 +690,13 @@ export function ExamJoin() {
 
             {joinMode === 'pin' ? (
               <>
+                {showOpeningCountdown && (
+                  <p role="status" style={{ color: 'var(--color-text-muted)', fontSize: '0.85rem', textAlign: 'center' }}>
+                    {isTooEarlyToJoin
+                      ? 'PIN entry is disabled until the exam access window opens.'
+                      : 'PIN entry is disabled until the exam access window opens. You can request staff approval now.'}
+                  </p>
+                )}
                 <div className="exam-pin-row" role="group" aria-label="6-digit exam PIN">
                   {digits.map((digit, idx) => (
                     <input
@@ -487,7 +712,7 @@ export function ExamJoin() {
                       onKeyDown={(e) => handleKeyDown(e, idx)}
                       onPaste={(e) => handlePaste(e, idx)}
                       onFocus={(e) => e.target.select()}
-                      disabled={isLoading}
+                      disabled={isLoading || showOpeningCountdown || isTooEarlyToJoin || !examInfoLoaded}
                       autoComplete="off"
                     />
                   ))}
@@ -496,7 +721,7 @@ export function ExamJoin() {
                   type="button"
                   className="exam-auth-submit"
                   onClick={handleJoinPin}
-                  disabled={!isFull || isLoading}
+                  disabled={!isFull || isLoading || showOpeningCountdown || isTooEarlyToJoin || !examInfoLoaded}
                 >
                   {isLoading ? 'Verifying…' : 'Enter Exam'}
                 </button>
@@ -538,7 +763,11 @@ export function ExamJoin() {
                     style={{ marginTop: '0.35rem' }}
                   />
                 </label>
-                <button type="submit" className="exam-auth-submit" disabled={isLoading}>
+                <button
+                  type="submit"
+                  className="exam-auth-submit"
+                  disabled={isLoading || (isJoinTimeUnavailable && !restoredJoinRequest)}
+                >
                   {isLoading
                     ? (restoredJoinRequest ? 'Checking saved request…' : 'Requesting approval…')
                     : restoredJoinRequest

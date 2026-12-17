@@ -34,6 +34,7 @@ import { getUserProfile } from '../services/authService';
 import { uploadPdfToDrive, getPdfStreamFromDrive, DriveCredentials, getDriveCredentialsFromUser } from '../services/driveService';
 import { env } from '../config/env';
 import { neon } from '@neondatabase/serverless';
+import { notifyJoinRequestChanged } from '../socket/handlers';
 
 const router = Router();
 
@@ -109,12 +110,19 @@ router.post(
     next: NextFunction,
   ) => {
     try {
-      await assertExamOwner(req.params.id, req.user!.sub, req.user!.role);
+      const exam = await assertExamOwner(req.params.id, req.user!.sub, req.user!.role);
       const result = await approveExamJoinRequest(
         req.params.id,
         req.params.requestId,
         req.user!.sub,
       );
+      notifyJoinRequestChanged({
+        examId: exam.id,
+        teacherId: exam.teacherId,
+        requestId: req.params.requestId,
+        status: 'approved',
+        examStartsAt: exam.startTime.toISOString(),
+      });
       res.json({ ok: true, ...result });
     } catch (err) {
       next(err);
@@ -133,8 +141,14 @@ router.post(
     next: NextFunction,
   ) => {
     try {
-      await assertExamOwner(req.params.id, req.user!.sub, req.user!.role);
+      const exam = await assertExamOwner(req.params.id, req.user!.sub, req.user!.role);
       await rejectExamJoinRequest(req.params.id, req.params.requestId, req.user!.sub);
+      notifyJoinRequestChanged({
+        examId: exam.id,
+        teacherId: exam.teacherId,
+        requestId: req.params.requestId,
+        status: 'rejected',
+      });
       res.json({ ok: true });
     } catch (err) {
       next(err);

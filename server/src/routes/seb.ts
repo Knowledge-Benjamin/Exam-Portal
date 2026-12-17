@@ -42,6 +42,7 @@ import {
   consumeNativeAgentPairing,
   type NativeAgentPairing,
 } from '../services/nativeAgentService';
+import { notifyJoinRequestChanged } from '../socket/handlers';
 import {
   signNativeAgentToken,
   verifyNativeAgentToken,
@@ -600,7 +601,8 @@ router.get(
       const accessOpensAt = exam.status === 'active'
         ? new Date(exam.startTime.getTime() - exam.windowBufferMinutes * 60 * 1000).toISOString()
         : null;
-      res.json({ examTitle: exam.title, accessOpensAt, serverTime: new Date().toISOString() });
+      const examStartsAt = exam.status === 'active' ? exam.startTime.toISOString() : null;
+      res.json({ examTitle: exam.title, accessOpensAt, examStartsAt, serverTime: new Date().toISOString() });
     } catch (err) {
       next(err);
     }
@@ -644,16 +646,24 @@ router.post(
         studentRegNumber,
         req.ip ?? '',
       );
-      if ('examToken' in request) {
+      const { teacherId, ...requestResponse } = request;
+      if (!('examToken' in requestResponse)) {
+        notifyJoinRequestChanged({
+          examId: exam.id,
+          teacherId,
+          requestId: request.requestId,
+        });
+      }
+      if ('examToken' in requestResponse) {
         const cookieOpts = getCookieOptions(req);
-        res.cookie('exam_token', request.examToken, {
+        res.cookie('exam_token', requestResponse.examToken, {
           ...cookieOpts,
           maxAge: 90 * 60 * 1000,
         });
-        res.json(request);
+        res.json(requestResponse);
         return;
       }
-      res.status(202).json({ ok: true, ...request });
+      res.status(202).json({ ok: true, ...requestResponse });
     } catch (err) {
       next(err);
     }

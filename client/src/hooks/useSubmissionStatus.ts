@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 
 export type SubmissionStatus = 'idle' | 'active' | 'left' | 'submitted' | 'auto_submitted';
@@ -9,8 +9,14 @@ export interface SubmissionStatusMap {
 
 export function useSubmissionStatus(
   examId: string | undefined,
+  onJoinRequestsChanged?: () => void,
 ): SubmissionStatusMap {
   const [statusMap, setStatusMap] = useState<SubmissionStatusMap>({});
+  const onJoinRequestsChangedRef = useRef(onJoinRequestsChanged);
+
+  useEffect(() => {
+    onJoinRequestsChangedRef.current = onJoinRequestsChanged;
+  }, [onJoinRequestsChanged]);
 
   useEffect(() => {
     if (!examId) return;
@@ -24,6 +30,15 @@ export function useSubmissionStatus(
       withCredentials: true,
       transports: ['websocket', 'polling'],
       auth: { watchExamId: examId },
+      autoConnect: false,
+    });
+
+    socket.on('connect', () => {
+      onJoinRequestsChangedRef.current?.();
+    });
+
+    socket.on('join-requests:changed', (event: { examId?: string }) => {
+      if (event?.examId === examId) onJoinRequestsChangedRef.current?.();
     });
 
     socket.on('exam:room:event', (event) => {
@@ -48,6 +63,7 @@ export function useSubmissionStatus(
       });
       setStatusMap(newMap);
     });
+    socket.connect();
 
     return () => {
       socket.disconnect();

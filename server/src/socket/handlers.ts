@@ -5,6 +5,7 @@ import { examRoomEvents, exams, users } from '../db/schema';
 import { verifyAccessToken, verifyExamToken } from '../utils/token';
 import { saveAnswers, saveForensicEvents, forceSubmitAll, getSubmissionById } from '../services/submissionService';
 import { assertExamOwner, getExamById } from '../services/examService';
+import { getExamJoinRequestStatus } from '../services/examJoinService';
 import { forensicEventSchema, saveAnswersSchema } from '../utils/validators';
 
 interface AuthenticatedSocket extends Socket {
@@ -12,6 +13,10 @@ interface AuthenticatedSocket extends Socket {
   examId: string;
   userId?: string;
   userRole?: 'admin' | 'teacher' | 'student';
+  watchJoinRequests?: boolean;
+  watchJoinRequest?: boolean;
+  joinRequestId?: string;
+  initialJoinRequestStatus?: Awaited<ReturnType<typeof getExamJoinRequestStatus>>;
 }
 
 interface TimerHandle {
@@ -45,7 +50,35 @@ const examRoomLogs = new Map<string, RoomEvent[]>();
 const MAX_ROOM_LOGS = 100;
 
 const teacherRoomName = (examId: string) => `exam:${examId}:teachers`;
+const joinRequestsUserRoomName = (userId: string) => `join-requests:user:${userId}`;
+const joinRequestsAdminRoomName = 'join-requests:admins';
+const joinRequestRoomName = (requestId: string) => `join-request:${requestId}`;
 let ioInstance: Server | null = null;
+
+export function notifyJoinRequestChanged(input: {
+  examId: string;
+  teacherId: string;
+  requestId: string;
+  status?: 'approved' | 'rejected';
+  examStartsAt?: string;
+}): void {
+  if (!ioInstance) return;
+
+  const queueUpdate = { examId: input.examId, requestId: input.requestId };
+  ioInstance.to(joinRequestsUserRoomName(input.teacherId)).emit('join-requests:changed', queueUpdate);
+  ioInstance.to(joinRequestsAdminRoomName).emit('join-requests:changed', queueUpdate);
+  ioInstance.to(teacherRoomName(input.examId)).emit('join-requests:changed', queueUpdate);
+
+  if (input.status) {
+    const statusUpdate = {
+      requestId: input.requestId,
+      status: input.status,
+      examId: input.examId,
+      examStartsAt: input.examStartsAt,
+    };
+    ioInstance.to(joinRequestRoomName(input.requestId)).emit('join-request:status', statusUpdate);
+  }
+}
 
 async function getTeacherDisplayName(userId?: string): Promise<string> {
   if (!userId) return 'Exam Invigilator';
@@ -237,6 +270,40 @@ export function registerSocketHandlers(io: Server): void {
   io.use(async (socket, next) => {
     const rawCookieHeader = String(socket.handshake.headers.cookie ?? '');
     const cookieHeaderPresent = rawCookieHeader.length > 0;
+    const joinRequestAuth = socket.handshake.auth?.watchJoinRequest;
+    if (joinRequestAuth && typeof joinRequestAuth === 'object' && !Array.isArray(joinRequestAuth)) {
+      const requestAuth = joinRequestAuth as Record<string, unknown>;
+      const requestId = requestAuth.requestId;
+      const requestToken = requestAuth.requestToken;
+      const studentName = requestAuth.studentName;
+      const studentRegNumber = requestAuth.studentRegNumber;
+      if (
+        typeof requestId !== 'string' || requestId.length < 1 || requestId.length > 120
+        || typeof requestToken !== 'string' || requestToken.length < 1 || requestToken.length > 512
+        || typeof studentName !== 'string' || studentName.length < 2 || studentName.length > 100
+        || typeof studentRegNumber !== 'string' || studentRegNumber.length < 2 || studentRegNumber.length > 50
+      ) {
+        return next(new Error('Invalid join request credentials'));
+      }
+
+      try {
+        const status = await getExamJoinRequestStatus(
+          undefined,
+          requestId,
+          requestToken,
+          studentName,
+          studentRegNumber,
+        );
+        const authenticatedSocket = socket as AuthenticatedSocket;
+        authenticatedSocket.watchJoinRequest = true;
+        authenticatedSocket.joinRequestId = requestId;
+        authenticatedSocket.initialJoinRequestStatus = status;
+        return next();
+      } catch {
+        return next(new Error('Invalid or expired join request credentials'));
+      }
+    }
+
     let token = socket.handshake.auth?.examToken as string | undefined;
     let tokenSource = 'auth.examToken';
 
@@ -279,6 +346,7 @@ export function registerSocketHandlers(io: Server): void {
     }
 
     const requestedExamId = socket.handshake.auth?.watchExamId as string | undefined;
+    const watchJoinRequests = socket.handshake.auth?.watchJoinRequests === true;
 
     if (!accessToken) {
       const err = new Error('No access token found. Please log in.');
@@ -290,7 +358,7 @@ export function registerSocketHandlers(io: Server): void {
       return next(err);
     }
 
-    if (!requestedExamId) {
+    if (!watchJoinRequests && !requestedExamId) {
       const err = new Error('Exam ID required for monitoring');
       console.warn('[socket] teacher auth failed: missing exam ID');
       return next(err);
@@ -302,6 +370,15 @@ export function registerSocketHandlers(io: Server): void {
         return next(new Error('Teacher access required'));
       }
 
+      if (watchJoinRequests) {
+        const authenticatedSocket = socket as AuthenticatedSocket;
+        authenticatedSocket.userId = payload.sub;
+        authenticatedSocket.userRole = payload.role;
+        authenticatedSocket.watchJoinRequests = true;
+        return next();
+      }
+
+      if (!requestedExamId) return next(new Error('Exam ID required for monitoring'));
       if (payload.role === 'teacher') {
         await assertExamOwner(requestedExamId, payload.sub);
       } else {
@@ -328,6 +405,27 @@ export function registerSocketHandlers(io: Server): void {
 
   io.on('connection', async (socket: Socket) => {
     const s = socket as AuthenticatedSocket;
+    if (s.watchJoinRequest && s.joinRequestId) {
+      socket.join(joinRequestRoomName(s.joinRequestId));
+      if (s.initialJoinRequestStatus) {
+        socket.emit('join-request:status', {
+          requestId: s.joinRequestId,
+          ...s.initialJoinRequestStatus,
+        });
+      }
+      return;
+    }
+    if (s.watchJoinRequests && s.userId) {
+      socket.join(s.userRole === 'admin'
+        ? joinRequestsAdminRoomName
+        : joinRequestsUserRoomName(s.userId));
+      return;
+    }
+
+    if (!s.examId) {
+      socket.disconnect(true);
+      return;
+    }
     const room = `exam:${s.examId}`;
 
     // Teacher monitoring sockets are separate from student exam rooms

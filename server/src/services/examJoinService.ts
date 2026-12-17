@@ -4,12 +4,19 @@ import { examJoinRequests, exams } from '../db/schema';
 import { AppError } from '../middleware/errorHandler';
 import { randomHex, sha256, timingSafeEqual } from '../utils/crypto';
 import { signExamToken } from '../utils/token';
-import { assertExamAcceptingSubmissions } from './examService';
+import { getExamById } from './examService';
 import {
   createSubmission,
   findLatestSubmissionByRegNumber,
   getSubmissionById,
 } from './submissionService';
+
+async function getActiveExamForJoinRequest(examId: string) {
+  const exam = await getExamById(examId);
+  if (!exam) throw new AppError(404, 'Exam not found');
+  if (exam.status !== 'active') throw new AppError(403, 'This exam is not currently active');
+  return exam;
+}
 
 export async function createExamJoinRequest(
   examId: string,
@@ -17,7 +24,11 @@ export async function createExamJoinRequest(
   studentRegNumber: string,
   ipAddress: string,
 ) {
-  await assertExamAcceptingSubmissions(examId);
+  const exam = await getActiveExamForJoinRequest(examId);
+  const requestOpensAt = exam.startTime.getTime() - 30 * 60 * 1000;
+  if (Date.now() < requestOpensAt) {
+    throw new AppError(403, 'Staff approval requests open 30 minutes before the scheduled exam start.');
+  }
 
   const existing = await findLatestSubmissionByRegNumber(examId, studentRegNumber);
   if (existing?.isFinal) {
@@ -40,11 +51,16 @@ export async function createExamJoinRequest(
     })
     .returning({ id: examJoinRequests.id });
 
-  return { requestId: request.id, requestToken, isRejoin: Boolean(existing) };
+  return {
+    requestId: request.id,
+    requestToken,
+    isRejoin: Boolean(existing),
+    teacherId: exam.teacherId,
+  };
 }
 
 export async function getExamJoinRequestStatus(
-  examId: string,
+  examId: string | undefined,
   requestId: string,
   requestToken: string,
   studentName: string,
@@ -57,7 +73,7 @@ export async function getExamJoinRequestStatus(
 
   if (
     !request ||
-    request.examId !== examId ||
+    (examId !== undefined && request.examId !== examId) ||
     !timingSafeEqual(sha256(requestToken), request.requestTokenHash)
   ) {
     throw new AppError(404, 'Join request not found');
@@ -79,23 +95,26 @@ export async function getExamJoinRequestStatus(
       throw new AppError(500, 'Approved join request submission was not found');
     }
     if (submission?.isFinal) return { status: 'completed' };
-    await assertExamAcceptingSubmissions(examId);
-  }
-
-  if (request.status !== 'approved' || !request.submissionId) {
-    return { status: request.status };
-  }
-
-  return {
-    status: request.status,
-    examId: request.examId,
-    examToken: signExamToken({
-      submissionId: request.submissionId,
+    const exam = await getActiveExamForJoinRequest(request.examId);
+    const approvalStatus = {
+      status: request.status,
       examId: request.examId,
-    }),
-    studentName: request.studentName,
-    studentRegNumber: request.studentRegNumber,
-  };
+      examStartsAt: exam.startTime.toISOString(),
+      studentName: request.studentName,
+      studentRegNumber: request.studentRegNumber,
+    };
+    return {
+      ...approvalStatus,
+      ...(Date.now() >= exam.startTime.getTime() && {
+        examToken: signExamToken({
+          submissionId: request.submissionId,
+          examId: request.examId,
+        }),
+      }),
+    };
+  }
+
+  return { status: request.status };
 }
 
 export async function listExamJoinRequests(examId: string) {
@@ -174,7 +193,7 @@ export async function approveExamJoinRequest(
   requestId: string,
   staffUserId: string,
 ) {
-  await assertExamAcceptingSubmissions(examId);
+  await getActiveExamForJoinRequest(examId);
 
   const [claimed] = await db
     .update(examJoinRequests)

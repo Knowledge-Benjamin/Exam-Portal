@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../../api';
 import type { Exam } from '../../types';
 import { formatDate } from '../../utils/formatters';
+import { useJoinRequestEvents } from '../../hooks/useJoinRequestEvents';
 import { IconActivity, IconAlert, IconCheck, IconClipboard, IconFileText, IconRefresh } from '../../components/ui/Icons';
 
 type JoinRequest = {
@@ -34,6 +35,38 @@ export function ExamOperations() {
   const activeTab: OperationsTab = searchParams.get('view') === 'submissions' ? 'submissions' : 'approvals';
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const refreshInProgress = useRef(false);
+  const requestRefreshInProgress = useRef(false);
+  const requestRefreshPending = useRef(false);
+
+  const refreshRequests = useCallback(async () => {
+    if (requestRefreshInProgress.current) {
+      requestRefreshPending.current = true;
+      return;
+    }
+    requestRefreshInProgress.current = true;
+    try {
+      do {
+        requestRefreshPending.current = false;
+        try {
+          const { data } = await api.get('/exams/join-requests');
+          setRequests(data.requests ?? []);
+          setError('');
+          setLastUpdated(new Date());
+        } catch (err: unknown) {
+          const message = typeof err === 'object' && err !== null && 'error' in err && typeof err.error === 'string'
+            ? err.error
+            : 'Unable to refresh candidate join requests.';
+          setError(message);
+        }
+      } while (requestRefreshPending.current);
+    } finally {
+      requestRefreshInProgress.current = false;
+    }
+  }, []);
+
+  const joinRequestsConnected = useJoinRequestEvents(() => {
+    void refreshRequests();
+  });
 
   const handleTabChange = (tab: OperationsTab) => {
     const nextParams = new URLSearchParams(searchParams);
@@ -47,15 +80,12 @@ export function ExamOperations() {
     refreshInProgress.current = true;
     setIsRefreshing(true);
     try {
-      const [requestsRes, examsRes, archivedExamsRes] = await Promise.all([
-        api.get('/exams/join-requests'),
+      const [examsRes, archivedExamsRes] = await Promise.all([
         api.get('/exams'),
         api.get('/exams?archived=true'),
       ]);
-      setRequests(requestsRes.data.requests ?? []);
       setExams([...(examsRes.data.exams ?? []), ...(archivedExamsRes.data.exams ?? [])]);
-      setError('');
-      setLastUpdated(new Date());
+      await refreshRequests();
     } catch (err: unknown) {
       const message = typeof err === 'object' && err !== null && 'error' in err && typeof err.error === 'string'
         ? err.error
@@ -66,12 +96,10 @@ export function ExamOperations() {
       setIsLoading(false);
       setIsRefreshing(false);
     }
-  }, []);
+  }, [refreshRequests]);
 
   useEffect(() => {
     void refresh();
-    const interval = window.setInterval(() => void refresh(), 10000);
-    return () => window.clearInterval(interval);
   }, [refresh]);
 
   const duplicateRequestIds = useMemo(() => {
@@ -128,13 +156,13 @@ export function ExamOperations() {
     setDecisionError('');
     try {
       await api.post(`/exams/${request.examId}/join-requests/${request.id}/${decision}`, {});
-      await refresh();
+      await refreshRequests();
     } catch (err: unknown) {
       const message = typeof err === 'object' && err !== null && 'error' in err && typeof err.error === 'string'
         ? err.error
         : `Unable to ${decision} this request. Refresh the queue and try again if it is still pending.`;
       setDecisionError(message);
-      await refresh();
+      await refreshRequests();
     } finally {
       setProcessingRequestId(null);
     }
@@ -260,8 +288,8 @@ export function ExamOperations() {
                 ))}
               </div>
               <span className="exam-operations-updated">
-                {lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : ''}
-                {' · Refreshes every 10 seconds'}
+                {lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })} · ` : ''}
+                {joinRequestsConnected ? 'Live updates connected' : 'Live updates disconnected · use Refresh to check'}
               </span>
             </div>
 

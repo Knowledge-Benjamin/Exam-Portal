@@ -130,58 +130,70 @@ export function SubmissionsList() {
   const [joinRequests, setJoinRequests] = useState<ExamJoinRequest[]>([]);
   const [joinRequestError, setJoinRequestError] = useState('');
   const [joinRequestsLoading, setJoinRequestsLoading] = useState(true);
-  const [joinRequestsRouteMissing, setJoinRequestsRouteMissing] = useState(false);
   const [processingJoinRequestId, setProcessingJoinRequestId] = useState<string | null>(null);
   const [packagingSubmissionId, setPackagingSubmissionId] = useState<string | null>(null);
   const [reopeningSubmissionId, setReopeningSubmissionId] = useState<string | null>(null);
   const [submissionSearch, setSubmissionSearch] = useState('');
   const [submissionFilter, setSubmissionFilter] = useState<'all' | 'needs-marking' | 'marked' | 'in-progress'>('all');
 
+  const refreshJoinRequestsRef = useRef<() => void>(() => {});
+  const joinRequestsRefreshInProgressRef = useRef(false);
+  const joinRequestsRefreshPendingRef = useRef(false);
   // Track real-time submission status (active, left, submitted)
-  const submissionStatusMap = useSubmissionStatus(id);
+  const submissionStatusMap = useSubmissionStatus(id, () => refreshJoinRequestsRef.current());
   const finalizedStatusIdsRef = useRef<Set<string>>(new Set());
 
   const fetchJoinRequests = async (showLoading = false) => {
+    if (joinRequestsRefreshInProgressRef.current) {
+      joinRequestsRefreshPendingRef.current = true;
+      return;
+    }
+    joinRequestsRefreshInProgressRef.current = true;
     if (showLoading) setJoinRequestsLoading(true);
     try {
-      const { data } = await api.get(`/exams/${id}/join-requests`);
-      setJoinRequests(data.requests);
-      setJoinRequestError('');
-    } catch (err: unknown) {
-      const response = typeof err === 'object' && err !== null && 'response' in err ? err.response : null;
-      const responseData = typeof response === 'object' && response !== null && 'data' in response
-        ? response.data
-        : null;
-      const responseError = typeof responseData === 'object' && responseData !== null && 'error' in responseData
-        && typeof responseData.error === 'string'
-        ? responseData.error
-        : null;
-      const directError = typeof err === 'object' && err !== null && 'error' in err && typeof err.error === 'string'
-        ? err.error
-        : null;
-      const directMessage = typeof err === 'object' && err !== null && 'message' in err && typeof err.message === 'string'
-        ? err.message
-        : null;
-      const message = responseError || directError || directMessage || 'Unable to load candidate join requests.';
-      const routeMissing = typeof message === 'string'
-        && message.includes('Route GET')
-        && message.includes('/join-requests');
-      setJoinRequestsRouteMissing(routeMissing);
-      setJoinRequestError(routeMissing
-        ? 'The exam server is outdated: its candidate approval endpoint is missing. Ask the administrator to redeploy the latest server before using manual approval.'
-        : `Unable to load candidate join requests: ${message}`);
+      do {
+        joinRequestsRefreshPendingRef.current = false;
+        try {
+          const { data } = await api.get(`/exams/${id}/join-requests`);
+          setJoinRequests(data.requests);
+          setJoinRequestError('');
+        } catch (err: unknown) {
+          const response = typeof err === 'object' && err !== null && 'response' in err ? err.response : null;
+          const responseData = typeof response === 'object' && response !== null && 'data' in response
+            ? response.data
+            : null;
+          const responseError = typeof responseData === 'object' && responseData !== null && 'error' in responseData
+            && typeof responseData.error === 'string'
+            ? responseData.error
+            : null;
+          const directError = typeof err === 'object' && err !== null && 'error' in err && typeof err.error === 'string'
+            ? err.error
+            : null;
+          const directMessage = typeof err === 'object' && err !== null && 'message' in err && typeof err.message === 'string'
+            ? err.message
+            : null;
+          const message = responseError || directError || directMessage || 'Unable to load candidate join requests.';
+          const routeMissing = typeof message === 'string'
+            && message.includes('Route GET')
+            && message.includes('/join-requests');
+          setJoinRequestError(routeMissing
+            ? 'The exam server is outdated: its candidate approval endpoint is missing. Ask the administrator to redeploy the latest server before using manual approval.'
+            : `Unable to load candidate join requests: ${message}`);
+        }
+      } while (joinRequestsRefreshPendingRef.current);
     } finally {
+      joinRequestsRefreshInProgressRef.current = false;
       setJoinRequestsLoading(false);
     }
   };
 
+  refreshJoinRequestsRef.current = () => {
+    void fetchJoinRequests();
+  };
+
   useEffect(() => {
     void fetchJoinRequests(true);
-    const interval = window.setInterval(() => {
-      if (!joinRequestsRouteMissing) void fetchJoinRequests();
-    }, 5000);
-    return () => window.clearInterval(interval);
-  }, [id, joinRequestsRouteMissing]);
+  }, [id]);
 
   const fetchData = useCallback(async () => {
     try {
@@ -713,7 +725,6 @@ export function SubmissionsList() {
               type="button"
               className="button button--outline button--sm"
               onClick={() => {
-                setJoinRequestsRouteMissing(false);
                 void fetchJoinRequests(true);
               }}
               disabled={joinRequestsLoading}
@@ -742,7 +753,6 @@ export function SubmissionsList() {
               type="button"
               className="button button--outline button--sm"
               onClick={() => {
-                setJoinRequestsRouteMissing(false);
                 void fetchJoinRequests(true);
               }}
               disabled={joinRequestsLoading}
