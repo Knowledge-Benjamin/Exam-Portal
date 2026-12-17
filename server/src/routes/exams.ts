@@ -122,6 +122,9 @@ router.post(
         requestId: req.params.requestId,
         status: 'approved',
         examStartsAt: exam.startTime.toISOString(),
+        examAccessOpensAt: new Date(
+          exam.startTime.getTime() - exam.windowBufferMinutes * 60 * 1000,
+        ).toISOString(),
       });
       res.json({ ok: true, ...result });
     } catch (err) {

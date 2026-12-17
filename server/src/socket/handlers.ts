@@ -61,6 +61,7 @@ export function notifyJoinRequestChanged(input: {
   requestId: string;
   status?: 'approved' | 'rejected';
   examStartsAt?: string;
+  examAccessOpensAt?: string;
 }): void {
   if (!ioInstance) return;
 
@@ -75,6 +76,7 @@ export function notifyJoinRequestChanged(input: {
       status: input.status,
       examId: input.examId,
       examStartsAt: input.examStartsAt,
+      examAccessOpensAt: input.examAccessOpensAt,
     };
     ioInstance.to(joinRequestRoomName(input.requestId)).emit('join-request:status', statusUpdate);
   }
@@ -110,6 +112,30 @@ export function notifyStudentSubmitted(
     studentRegNumber,
     submittedAt: submittedAt instanceof Date ? submittedAt.toISOString() : submittedAt,
   });
+}
+
+export function notifyStudentLeft(examId: string, submissionId: string): void {
+  if (!ioInstance) return;
+
+  const presence = getPresenceMap(examId).get(submissionId);
+  if (!presence || presence.sockets.size === 0) return;
+
+  const socketIds = Array.from(presence.sockets);
+  presence.sockets.clear();
+  const now = new Date();
+  presence.lastSeenAt = now;
+  pushRoomEvent(ioInstance, examId, {
+    type: 'left',
+    submissionId,
+    studentName: presence.studentName,
+    studentRegNumber: presence.studentRegNumber,
+    timestamp: now.toISOString(),
+    message: `${presence.studentName} submitted and left the exam room`,
+  });
+
+  for (const socketId of socketIds) {
+    ioInstance.sockets.sockets.get(socketId)?.disconnect(true);
+  }
 }
 
 export function cleanupExamRoomData(examId: string): void {
@@ -798,7 +824,7 @@ export function registerSocketHandlers(io: Server): void {
       const presence = presenceMap.get(s.submissionId!);
       if (!presence) return;
 
-      presence.sockets.delete(socket.id);
+      if (!presence.sockets.delete(socket.id)) return;
 
       if (presence.sockets.size === 0) {
         const now = new Date();

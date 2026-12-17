@@ -100,12 +100,15 @@ export async function getExamJoinRequestStatus(
       status: request.status,
       examId: request.examId,
       examStartsAt: exam.startTime.toISOString(),
+      examAccessOpensAt: new Date(
+        exam.startTime.getTime() - exam.windowBufferMinutes * 60 * 1000,
+      ).toISOString(),
       studentName: request.studentName,
       studentRegNumber: request.studentRegNumber,
     };
     return {
       ...approvalStatus,
-      ...(Date.now() >= exam.startTime.getTime() && {
+      ...(Date.now() >= exam.startTime.getTime() - exam.windowBufferMinutes * 60 * 1000 && {
         examToken: signExamToken({
           submissionId: request.submissionId,
           examId: request.examId,

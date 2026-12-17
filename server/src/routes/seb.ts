@@ -568,13 +568,14 @@ router.post(
 
       // Notify live teacher room monitor
       try {
-        const { notifyStudentSubmitted } = await import('../socket/handlers');
+        const { notifyStudentSubmitted, notifyStudentLeft } = await import('../socket/handlers');
         notifyStudentSubmitted(
           sub.examId,
           sub.id,
           sub.studentName ?? 'Student',
           sub.studentRegNumber ?? '',
         );
+        notifyStudentLeft(sub.examId, sub.id);
       } catch (notifyErr) {
         console.warn('[seb submit] failed to notify monitor:', notifyErr);
       }

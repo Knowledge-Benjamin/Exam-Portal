@@ -67,6 +67,14 @@ router.post(
       const { answers } = saveAnswersSchema.parse(req.body);
       const sebHash = (req as Request & { sebHash?: string }).sebHash ?? '';
       const sub = await finalSubmit(submissionId, answers, sebHash);
+      const { notifyStudentSubmitted, notifyStudentLeft } = await import('../socket/handlers');
+      notifyStudentSubmitted(
+        sub.examId,
+        sub.id,
+        sub.studentName ?? 'Student',
+        sub.studentRegNumber ?? '',
+      );
+      notifyStudentLeft(sub.examId, sub.id);
       res.json({ submission: sub });
     } catch (err) {
       next(err);

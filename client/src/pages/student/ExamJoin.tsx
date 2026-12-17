@@ -21,6 +21,7 @@ type RestoredJoinRequest = {
 type ApprovedLobby = {
   examId: string;
   examStartsAt: string;
+  examAccessOpensAt: string;
   studentName: string;
   studentRegNumber: string;
 };
@@ -163,6 +164,7 @@ export function ExamJoin() {
       status?: string;
       examId?: string;
       examStartsAt?: string;
+      examAccessOpensAt?: string;
       studentName?: string;
       studentRegNumber?: string;
     }) => {
@@ -191,6 +193,7 @@ export function ExamJoin() {
         const lobby = {
           examId: result.examId,
           examStartsAt: scheduledStart,
+          examAccessOpensAt: result.examAccessOpensAt || scheduledStart,
           studentName: result.studentName || pendingJoin.studentName || '',
           studentRegNumber: result.studentRegNumber || pendingJoin.studentRegNumber || '',
         };
@@ -315,7 +318,7 @@ export function ExamJoin() {
   const isTooEarlyToJoin = Number.isFinite(examStartsAtMs) && secondsUntilExamStart > 30 * 60;
   const isJoinTimeUnavailable = !examInfoLoaded || isTooEarlyToJoin;
   const lobbySecondsRemaining = approvedLobby
-    ? Math.max(0, Math.ceil((Date.parse(approvedLobby.examStartsAt) - now) / 1000))
+    ? Math.max(0, Math.ceil((Date.parse(approvedLobby.examAccessOpensAt) - now) / 1000))
     : 0;
 
   const enterApprovedExam = useCallback(async () => {
@@ -582,7 +585,7 @@ export function ExamJoin() {
               Approval granted
             </p>
             <p style={{ color: 'var(--color-text-muted)', fontSize: '0.875rem', lineHeight: 1.6 }}>
-              {approvedLobby.studentName}, your exam room will open at the scheduled start time.
+              {approvedLobby.studentName}, your exam room will open when the exam access window begins.
             </p>
             <div
               className="exam-join-countdown"
