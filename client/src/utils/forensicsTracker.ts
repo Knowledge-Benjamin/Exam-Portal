@@ -39,6 +39,7 @@ export interface ForensicEvent {
     wordCount?: number;
     charCount?: number;
     clipboardText?: string;
+    clipboardCaptureSource?: 'paste_event' | 'recent_in_exam_copy';
     sourceLabel?: string;
     locationLabel?: string;
     matchedCopyEventId?: string;
@@ -118,6 +119,7 @@ export class ForensicsTracker {
   private lastQuestionWordCounts: Map<string, number> = new Map();
   private lastInputTimes: Map<string, number> = new Map();
   private lastMilestoneWordCounts: Map<string, number> = new Map();
+  private mostRecentClipboardCopy: ForensicEvent | null = null;
 
   constructor(examId: string, submissionId: string) {
     this.examId = examId;
@@ -247,15 +249,43 @@ export class ForensicsTracker {
     details: ClipboardActivityDetails,
   ): ForensicEvent {
     const { text, locationLabel, answerId, answerStart, inputType, wasBlocked, isTrusted } = details;
-    const matchingCopy = type === 'paste'
-      ? [...this.events].reverse().find((event) =>
-        event.type === 'clipboard_copy'
-        && typeof event.metadata?.clipboardText === 'string'
-        && normalizeClipboardText(event.metadata.clipboardText) === normalizeClipboardText(text),
+    const copyEvents = [
+      ...(this.mostRecentClipboardCopy ? [this.mostRecentClipboardCopy] : []),
+      ...this.events.filter((event) => event.type === 'clipboard_copy'),
+    ];
+    const latestCopy = type === 'paste'
+      ? copyEvents.reduce<ForensicEvent | undefined>(
+        (latest, event) => !latest || Date.parse(event.timestamp) > Date.parse(latest.timestamp) ? event : latest,
+        undefined,
       )
       : undefined;
+    const latestCopyText = latestCopy?.metadata?.clipboardText;
+    const usedCopyFallback = type === 'paste'
+      && text.length === 0
+      && !wasBlocked
+      && isTrusted
+      && typeof latestCopyText === 'string'
+      && latestCopyText.length > 0;
+    const capturedText = usedCopyFallback
+      ? latestCopyText ?? ''
+      : text;
+    const matchingCopy = type === 'paste' && capturedText.length > 0
+      ? copyEvents.reduce<ForensicEvent | undefined>((match, event) => {
+        if (
+          event.type === 'clipboard_copy'
+          && typeof event.metadata?.clipboardText === 'string'
+          && normalizeClipboardText(event.metadata.clipboardText) === normalizeClipboardText(capturedText)
+          && (!match || Date.parse(event.timestamp) >= Date.parse(match.timestamp))
+        ) {
+          return event;
+        }
+        return match;
+      }, undefined)
+      : undefined;
     const sourceLabel = type === 'paste'
-      ? matchingCopy
+      ? usedCopyFallback
+        ? `Clipboard payload was empty; content recovered from the most recent in-exam copy at ${latestCopy?.metadata?.sourceLabel || 'an unknown exam location'}`
+        : matchingCopy
         ? `Exact normalized match with a copy recorded at ${matchingCopy.metadata?.sourceLabel || 'an unknown exam location'}`
         : 'No matching copy was recorded in the exam portal; source is unknown'
       : locationLabel;
@@ -263,15 +293,16 @@ export class ForensicsTracker {
     const target = type === 'paste' ? ` into ${locationLabel}` : ` from ${locationLabel}`;
     const status = wasBlocked ? ' The browser blocked the operation.' : '';
 
-    return this.recordEvent(
+    const event = this.recordEvent(
       type === 'copy' ? 'clipboard_copy' : type === 'cut' ? 'clipboard_cut' : 'clipboard_paste',
       `${type === 'copy' ? 'Copy' : type === 'cut' ? 'Cut' : 'Paste'} activity recorded`,
-      `Examinee ${action} ${countWords(text)} words (${text.length} characters)${target}.${status}`,
+      `Examinee ${action} ${countWords(capturedText)} words (${capturedText.length} characters)${target}.${usedCopyFallback ? ' Clipboard payload was unavailable; content was recovered from the most recent in-exam copy.' : ''}${status}`,
       wasBlocked ? 'warning' : 'info',
       {
-        clipboardText: text,
-        charCount: text.length,
-        wordCount: countWords(text),
+        clipboardText: capturedText,
+        clipboardCaptureSource: usedCopyFallback ? 'recent_in_exam_copy' : 'paste_event',
+        charCount: capturedText.length,
+        wordCount: countWords(capturedText),
         sourceLabel,
         locationLabel,
         answerId,
@@ -282,6 +313,10 @@ export class ForensicsTracker {
         isTrusted,
       },
     );
+    if (type === 'copy' && capturedText.length > 0) {
+      this.mostRecentClipboardCopy = event;
+    }
+    return event;
   }
 
   public logJoin(studentName: string, regNumber?: string): ForensicEvent {
